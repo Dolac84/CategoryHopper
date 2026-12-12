@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CategoryHopper</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<header>
+  <span class="mark">☻</span>
+  <span class="title">CategoryHopper</span>
+  <span class="ver" id="ver"></span>
+  <button id="theme" type="button" aria-label="switch theme">☀</button>
+</header>
+
+<main>
+
+  <!-- ------------------------------------------------ 1. authorize -->
+  <section class="block" id="authBlock">
+    <h2>authorize</h2>
+    <p class="lede" id="authLine">checking…</p>
+    <div class="row">
+      <button id="linkBtn" class="primary" type="button">authorize with twitch</button>
+      <span class="note" id="authNote"></span>
+    </div>
+    <p class="fine">
+      one click opens twitch's own <b>authorize connection</b> page. no developer console,
+      no key to paste: this app ships a public client id and signs in with pkce.
+      the token stays in memory and is discarded the moment this window closes, so
+      closing the app signs you out and the next launch asks once more.
+    </p>
+  </section>
+
+  <!-- ------------------------------------------------ 2. watcher -->
+  <section class="block">
+    <h2>watcher</h2>
+    <div class="row">
+      <button id="watchToggle" class="switch" type="button" role="switch" aria-checked="false">
+        <span class="knob"></span>
+        <span id="watchWord">off</span>
+      </button>
+      <span class="note" id="watchState">off — nothing happens automatically.</span>
+    </div>
+    <p class="fine">
+      on: the app checks every 5 s which steam game is running and sets your category to match.
+      a game has to stay up 8 s before it counts, and the same category is not re-sent inside
+      60 s. when the game closes you fall back to the default below after a 6 s grace, so a
+      quick relaunch does not flicker your channel.
+    </p>
+    <p class="fine">
+      off: nothing is watched and nothing is sent automatically. you pick below, or you do
+      nothing and your category stays exactly where it is.
+    </p>
+  </section>
+
+  <!-- ------------------------------------------------ 3. default -->
+  <section class="block">
+    <h2>default category</h2>
+    <p class="lede">what the channel falls back to when no game is running.</p>
+    <div class="row" id="defaultRow">
+      <button type="button" class="chip" data-key="gamesDemos">games + demos</button>
+      <button type="button" class="chip" data-key="justChatting">just chatting</button>
+      <span class="note" id="defaultNote"></span>
+    </div>
+  </section>
+
+  <!-- ------------------------------------------------ 4. the games -->
+  <section class="block">
+    <h2>installed steam games</h2>
+    <p class="lede" id="gamesLede">reading steam…</p>
+    <div class="row">
+      <input id="gameFilter" type="text" placeholder="filter" autocomplete="off" spellcheck="false">
+      <button id="rescan" type="button">rescan</button>
+      <span class="note" id="rescanNote"></span>
+    </div>
+    <ul class="games" id="gameList"></ul>
+    <p class="fine" id="gamesFine"></p>
+  </section>
+
+  <!-- ------------------------------------------------ 5. manual -->
+  <section class="block">
+    <h2>type a category</h2>
+    <p class="lede">
+      for anything steam cannot identify. type the category name exactly as twitch spells it — a
+      near miss is refused rather than guessed, because a wrong category goes out to everyone watching.
+    </p>
+    <div class="row">
+      <input id="nameInput" type="text" placeholder="category name" autocomplete="off" spellcheck="false">
+      <button id="setNameBtn" type="button" class="primary">set it</button>
+    </div>
+    <p class="note" id="nameNote"></p>
+    <ul class="suggest" id="suggestList"></ul>
+  </section>
+
+  <!-- ------------------------------------------------ 6. last -->
+  <section class="block">
+    <h2>last set</h2>
+    <p class="lede" id="lastLine">nothing set yet this session.</p>
+    <p class="note" id="errLine"></p>
+  </section>
+
+</main>
+
+<footer>
+  <span id="foot"></span>
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

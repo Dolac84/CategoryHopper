@@ -1,0 +1,987 @@
+'use strict';
+
+/* =====================================================================
+ * server.js — the whole app, one page, one job
+ * =====================================================================
+ *
+ * Sets a Twitch stream's category from a Steam game. Nothing else: no
+ * roulette, no art, no library UI.
+ *
+ * Three ways in, all on the one page:
+ *   1. watcher   — off by default, a toggle turns on local process polling
+ *   2. manual pick from the installed Steam games list
+ *   3. manual entry of a category name, plus the Just Chatting / Games default
+ *
+ * WHERE EACH PIECE CAME FROM (all from RNGesus `Dolac84/RNGesus`,
+ * origin/master = a6d7d97, "1.15.0"):
+ *   twitch-auth.js        byte for byte, unchanged
+ *   twitch-helix.js       byte for byte, unchanged
+ *   twitch-category-map.js byte for byte, unchanged
+ *   watcher.js            byte for byte, unchanged
+ *   steam-library.js      byte for byte, unchanged
+ *   name-match.js         extracted from server.js 2094-2137 + looksLikeATitle
+ *   memory-store.js       NEW — replaces secrets.js so no token is ever written
+ *   this file             NEW glue: HTTP routes and nothing else
+ *
+ * The five ported modules are unmodified copies. That is deliberate: the
+ * category matching is the fiddly part and it is the part that must not drift
+ * from RNGesus, so it is the same code, not a re-implementation of it.
+ * ===================================================================== */
+
+const http = require('node:http');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+
+const { createMemoryStore } = require('./memory-store');
+const { createTwitchAuth, SHIPPED_CLIENT_ID, DEFAULT_REDIRECT_URI } = require('./twitch-auth');
+const { createTwitchHelix } = require('./twitch-helix');
+const categoryMap = require('./twitch-category-map');
+const steamLibrary = require('./steam-library');
+const watcherModule = require('./watcher');
+const nameMatch = require('./name-match');
+const resolvePlan = require('./resolve-plan');
+
+const APP_NAME = 'CategoryHopper';
+const VERSION = '1.1.0';
+
+// The registered redirect lives on this port and no other. Twitch's console
+// matches it byte for byte, and the shipped client ID is registered against
+// http://localhost:4780/api/twitch/callback — so the port is not a preference.
+const PORT = 4780;
+const REDIRECT_URI = DEFAULT_REDIRECT_URI;
+
+const ROOT = __dirname;
+const DATA_DIR = process.env.TCS_DATA_DIR || path.join(ROOT, 'data');
+const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const MAP_FILE = path.join(DATA_DIR, 'category-map.json');
+
+/* ------------------------------------------------------------------ */
+/* State                                                               */
+/* ------------------------------------------------------------------ */
+
+const state = {
+  // The one thing that must never be persisted. memory-store.js holds it.
+  auth: null,
+  helix: null,
+  watcher: null,
+  broadcasterId: null,
+  // appid -> {gameId, name} answers, and the persisted map over the top.
+  map: categoryMap.emptyMap(),
+  index: { byBase: new Map(), byFull: new Map(), entries: [], stats: null },
+  indexError: null,
+  // What this process last pushed to Twitch. Memory only.
+  lastSend: null,
+  sends: 0,
+  lastError: null,
+  started: false,
+  settings: { defaultCategory: 'gamesDemos', watchOn: false },
+  resolvedFallbacks: {},
+};
+
+/* ------------------------------------------------------------------ */
+/* Small HTTP helpers                                                  */
+/* ------------------------------------------------------------------ */
+
+function json(res, status, body) {
+  const text = JSON.stringify(body);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(text),
+  });
+  res.end(text);
+}
+
+async function readBody(req) {
+  let raw = '';
+  for await (const chunk of req) {
+    raw += chunk;
+    if (raw.length > 64 * 1024) break; // a 64 KB body is already absurd here
+  }
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function text(res, status, body, type) {
+  res.writeHead(status, {
+    'Content-Type': (type || 'text/html') + '; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function errText(err) {
+  if (!err) return null;
+  return typeof err.message === 'string' && err.message ? err.message : String(err);
+}
+
+/* ------------------------------------------------------------------ */
+/* Settings — the only thing this app writes that is not a category    */
+/* ------------------------------------------------------------------ */
+
+async function loadSettings() {
+  try {
+    const raw = JSON.parse(await fs.readFile(SETTINGS_FILE, 'utf8'));
+    if (raw && (raw.defaultCategory === 'gamesDemos' || raw.defaultCategory === 'justChatting')) {
+      state.settings.defaultCategory = raw.defaultCategory;
+    }
+    // watchOn is remembered so the toggle comes back the way the user left it,
+    // but it is honoured only at boot: the app never arms itself silently on a
+    // first run, because the default for a fresh install is off.
+    if (raw && typeof raw.watchOn === 'boolean') state.settings.watchOn = raw.watchOn;
+  } catch {
+    /* first run: the defaults stand */
+  }
+}
+
+async function saveSettings() {
+  try {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    const tmp = SETTINGS_FILE + '.tmp-' + process.pid;
+    await fs.writeFile(tmp, JSON.stringify(state.settings, null, 2) + '\n', 'utf8');
+    await fs.rename(tmp, SETTINGS_FILE);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Steam index + category resolution                                   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Build the exe -> game lookup from Steam's own files. Read-only, no key.
+ * steam-library.js does the work; this only wires it to our data dir.
+ */
+async function buildIndex() {
+  try {
+    const index = await steamLibrary.loadIndex({ dataDir: DATA_DIR });
+    // The persisted map first: it is keyed on appid, so it stamps a category
+    // without reading a single game name.
+    categoryMap.applyToIndex(index, state.map);
+    state.index = index;
+    state.indexError = null;
+  } catch (err) {
+    state.indexError = errText(err);
+  }
+}
+
+/**
+ * Ask Twitch which category each still-uncategorised installed game belongs
+ * to, and remember the answer.
+ *
+ * THE CHAIN IS RNGESUS'S TIER 3, because tiers 1 and 2 need IGDB ids and this
+ * app deliberately has no IGDB credential: the whole point is that a user
+ * clicks one button and never sees a developer console twice.
+ *
+ *   Steam manifest name -> GET /helix/games?name= -> accepted only when the
+ *   returned category name matches the game at RNGesus's 0.98 tier
+ *
+ * A pair Twitch answers with a near-miss (its own search returns "Dead Cells:
+ * Return to Castlevania" for "Dead Cells") is REFUSED, not accepted: a wrong
+ * category is broadcast, so this errs toward leaving the game unpicked and
+ * letting the user choose from the list.
+ *
+ * @param {boolean} [force] re-ask games the map already answered
+ */
+async function resolveCategories(force) {
+  if (!state.helix || !state.index.entries.length) return { resolved: 0 };
+
+  const autoRows = state.index.entries.filter((e) => e && e.source === 'auto');
+  const pending = resolvePlan.planCandidates(autoRows, state.map.entries, { force });
+  if (!pending.size) {
+    applyResolved();
+    return { resolved: state.map.entries ? Object.keys(state.map.entries).length : 0, asked: 0 };
+  }
+
+  let answered = 0;
+  let answeredByStrip = 0;
+  let refused = 0;
+  const hits = new Map();
+  const negatives = new Map();
+
+  /* THE FIRST QUESTION: the name as Steam spells it. */
+  const firstAsk = new Map();
+  for (const [appid, plan] of pending) if (plan.name) firstAsk.set(appid, plan.name);
+
+  // THE WALK IS RNGESUS'S OWN. resolveGameIdsByNames() dedupes names, sends them
+  // as REPEATED `name` parameters up to 100 per request (the documented
+  // combined-100 ceiling), paces itself, and stops early when Twitch's
+  // Ratelimit-Remaining says the minute's budget is nearly spent. On a 254-game
+  // library that is at most 3 requests, not 254.
+  let walk = { hits: new Map(), asked: new Set(), skipped: new Set(), stopped: false };
+  if (firstAsk.size) {
+    try {
+      walk = await state.helix.resolveGameIdsByNames(firstAsk, { via: 'helix-steam-name' });
+    } catch (err) {
+      state.lastError = errText(err);
+      applyResolved();
+      return { resolved: Object.keys(state.map.entries || {}).length, asked: 0, error: errText(err) };
+    }
+  }
+  if (walk.stopped) {
+    console.log('[twitch] name walk stopped on the rate budget; the rest are left unmatched rather than guessed');
+  }
+
+  const unanswered = new Set();
+  for (const [appid, hit] of walk.hits) {
+    const gameName = firstAsk.get(appid) || '';
+    // The ported walk only ever returns an exact case-insensitive name match;
+    // this app then applies RNGesus's own 0.98 test on top, so the acceptance
+    // rule is the same one used everywhere else.
+    if (hit && hit.gameId && nameMatch.acceptsName(gameName, hit.name)) {
+      hits.set(appid, { gameId: String(hit.gameId), name: String(hit.name || gameName), gameName, via: 'helix-steam-name' });
+      answered++;
+    } else if (hit && hit.gameId) {
+      // Twitch answered with something this app will not accept as the same
+      // game. Refused on purpose, and NOT recorded as a negative - a better
+      // match may be added to Twitch later, and a refusal is our caution, not
+      // Twitch's answer.
+      refused++;
+    }
+  }
+  for (const appid of walk.asked) if (!hits.has(appid)) unanswered.add(appid);
+
+  /* THE SECOND QUESTION: the stripped name, for the misses only. */
+  const variantAsk = new Map();
+  for (const appid of unanswered) {
+    const plan = pending.get(appid);
+    const known = state.map.entries[appid] || null;
+    if (!resolvePlan.shouldAskVariant(known, plan)) continue;
+    if (refusedAppid(appid)) continue;
+    variantAsk.set(appid, plan.variant);
+  }
+  let variantWalk = { hits: new Map(), asked: new Set(), skipped: new Set(), stopped: false };
+  if (variantAsk.size) {
+    try {
+      variantWalk = await state.helix.resolveGameIdsByNames(variantAsk, { via: 'helix-steam-name' });
+    } catch (err) {
+      // A network failure is not evidence about a game: record nothing about
+      // the variant, and the next resolve asks again.
+      state.lastError = errText(err);
+      applyResolved();
+      return { resolved: Object.keys(state.map.entries || {}).length, asked: walk.asked.size, bySteamName: answered, error: errText(err) };
+    }
+    if (variantWalk.stopped) console.log('[twitch] stripped-name walk stopped on the rate budget');
+    for (const [appid, hit] of variantWalk.hits) {
+      const plan = pending.get(appid);
+      if (!plan) continue;
+      if (hit && hit.gameId && nameMatch.acceptsName(plan.variant, hit.name)) {
+        hits.set(appid, {
+          gameId: String(hit.gameId),
+          name: String(hit.name || plan.variant),
+          gameName: plan.name,
+          via: 'helix-steam-name',
+        });
+        answered++;
+        answeredByStrip++;
+      } else if (hit && hit.gameId) {
+        refused++;
+      }
+    }
+  }
+
+  // A game Twitch really was asked about and had no category for is a negative,
+  // remembered so the same miss is not re-asked on every resolve. A game the
+  // rate guard kept out of the walk was never asked, so it is NOT recorded —
+  // and a name a negative already covered is not recorded again, because that
+  // question was answered before this pass.
+  const askedAny = new Set([...walk.asked, ...variantWalk.asked]);
+  for (const appid of askedAny) {
+    if (hits.has(appid)) continue;
+    if (refusedAppid(appid)) continue;
+    const plan = pending.get(appid);
+    if (!plan) continue;
+    const known = state.map.entries[appid] || null;
+    const askedVariant = variantWalk.asked.has(appid);
+    const rawAlreadyAnswered = Boolean(plan.name && resolvePlan.suppressed(known, plan.name));
+    // Nothing new was asked about this game: leave the row exactly as it was.
+    if (rawAlreadyAnswered && !askedVariant) continue;
+    negatives.set(appid, resolvePlan.negativeFor(plan, { askedVariant }));
+  }
+
+  function refusedAppid(appid) {
+    const hit = walk.hits.get(appid);
+    return Boolean(hit && hit.gameId);
+  }
+
+  if (hits.size || negatives.size) {
+    const changed = categoryMap.merge(state.map, hits) + categoryMap.merge(state.map, negatives);
+    categoryMap.applyToIndex(state.index, state.map);
+    if (changed) await categoryMap.save(MAP_FILE, state.map);
+  }
+  applyResolved();
+  return {
+    resolved: Object.keys(state.map.entries).length,
+    asked: walk.asked.size,
+    askedStripped: variantWalk.asked.size,
+    skipped: walk.skipped.size,
+    bySteamName: answered,
+    byStrip: answeredByStrip,
+    refused,
+    unmatched: negatives.size,
+    stopped: Boolean(walk.stopped || variantWalk.stopped),
+  };
+}
+
+/**
+ * What Twitch suggests for a game that did not resolve, so the user can pick.
+ *
+ * Asked under the stripped name first — that is the name most likely to exist —
+ * then the raw Steam name if the stripped one found nothing. Never sets
+ * anything: the caller shows the rows and a second call writes the pair the
+ * user picked.
+ *
+ * @param {string} appid
+ * @returns {Promise<{gameName:string, tried:Array<string>, suggestions:Array<{id:string,name:string}>}>}
+ */
+async function suggestForAppid(appid) {
+  const row = state.index.entries.find((e) => e && String(e.appid) === String(appid));
+  if (!row) throw Object.assign(new Error('No installed Steam game with that appid.'), { status: 404 });
+  const gameName = String(row.name || row.exe || '');
+  const variants = nameMatch.askVariants(gameName);
+  const stripped = variants.length > 1 ? variants[1] : nameMatch.stripTitle(gameName);
+  const tried = [];
+  const suggestions = [];
+  const seen = new Set();
+
+  for (const q of [stripped, gameName]) {
+    const key = nameMatch.normalizeName(q);
+    // A title in a script normalizeName cannot keep (CJK, for example) still
+    // has a valid name to search by: it is Twitch's search box that decides,
+    // not this app's ASCII key. Fall back to the raw text rather than skipping.
+    const attempt = key || String(q || '').trim();
+    if (!attempt || tried.includes(attempt)) continue;
+    tried.push(attempt);
+    const rows = await state.helix.searchCategories(attempt, { limit: 8 });
+    for (const r of rows) {
+      if (seen.has(r.id)) continue;
+      seen.add(r.id);
+      suggestions.push({ id: r.id, name: r.name });
+    }
+    if (suggestions.length >= 5) break;
+  }
+  return { gameName, tried, suggestions: suggestions.slice(0, 6) };
+}
+
+/**
+ * The user picked a category for a game. Record it, then send it.
+ *
+ * This is the one click that ends the "no twitch category matched" loop: the
+ * appid -> category pair goes into the same map name matching writes to, so the
+ * next launch reads it without asking Twitch anything.
+ *
+ * @param {string} appid
+ * @param {string} categoryId
+ */
+async function assignCategory(appid, categoryId) {
+  const id = String(categoryId == null ? '' : categoryId).trim();
+  if (!id || id === '0') throw Object.assign(new Error('No category was picked.'), { status: 400 });
+  const row = state.index.entries.find((e) => e && String(e.appid) === String(appid));
+  if (!row) throw Object.assign(new Error('No installed Steam game with that appid.'), { status: 404 });
+
+  let name = null;
+  try {
+    const names = await state.helix.resolveCategoryNamesByIds([id]);
+    name = names.get(id) || null;
+  } catch { /* the id is the fact; the name is cosmetic */ }
+
+  const hit = {
+    gameId: id,
+    name: name || null,
+    gameName: row.name || row.exe || null,
+    via: 'manual',
+  };
+  const changed = categoryMap.merge(state.map, new Map([[String(appid), hit]]));
+  if (changed) await categoryMap.save(MAP_FILE, state.map);
+  categoryMap.applyToIndex(state.index, state.map);
+  applyResolved();
+
+  const result = await sendCategory(id, { reason: 'picked from suggestions', gameName: hit.gameName });
+  return { ...result, appid: String(appid), gameName: hit.gameName };
+}
+
+/**
+ * Fold the freshly resolved answers into the in-memory appid -> {gameId,name}
+ * lookup the rest of the server reads, so a resolve is one write not two.
+ */
+function applyResolved() {
+  for (const [appid, row] of Object.entries(state.map.entries || {})) {
+    if (row && row.categoryId && row.via !== 'none' && !row.suspect) {
+      const entry = state.index.entries.find((e) => e && String(e.appid) === String(appid));
+      if (entry) {
+        if (!entry.categoryId) entry.categoryId = String(row.categoryId);
+        if (row.name && (!entry.name || entry.name === entry.exe)) entry.name = row.name;
+      }
+    }
+  }
+  // Rebuild the merged lookup the watcher runs on: categoryId now rides on the
+  // auto entries, which is the only thing watcher.js reads.
+  const mapping = steamLibrary.buildMapping({ auto: state.index.entries });
+  state.index.byBase = mapping.byBase;
+  state.index.byFull = mapping.byFull;
+}
+
+/* ------------------------------------------------------------------ */
+/* The one write                                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Set the channel's category. This is the only mutating call to Twitch in the
+ * whole app, and every path (watcher, pick, manual entry) ends up here.
+ *
+ * @param {string} categoryId
+ * @param {{reason?: string, gameName?: string}} [meta]
+ */
+async function sendCategory(categoryId, meta = {}) {
+  const id = String(categoryId == null ? '' : categoryId).trim();
+  if (!id || id === '0') {
+    throw new Error('Refusing to send an empty category: that would clear the channel category.');
+  }
+  const broadcasterId = await ensureBroadcasterId();
+  const result = await state.helix.setChannelCategory(broadcasterId, id);
+
+  let name = null;
+  try {
+    const names = await state.helix.resolveCategoryNamesByIds([id]);
+    name = names.get(id) || null;
+  } catch {
+    /* a missing display name is cosmetic; the id is the fact */
+  }
+
+  const at = Date.now();
+  state.lastSend = {
+    categoryId: id,
+    name,
+    gameName: meta.gameName || null,
+    reason: meta.reason || null,
+    at,
+    atIso: new Date(at).toISOString(),
+  };
+  state.sends += 1;
+  state.lastError = null;
+  console.log('[category] -> ' + id + (name ? ' (' + name + ')' : '') + (meta.reason ? ' [' + meta.reason + ']' : ''));
+  return { ...result, name, gameName: state.lastSend.gameName };
+}
+
+async function ensureBroadcasterId() {
+  if (state.broadcasterId) return state.broadcasterId;
+  const status = await state.auth.getStatus();
+  if (status && status.userId) {
+    state.broadcasterId = String(status.userId);
+    return state.broadcasterId;
+  }
+  const user = await state.helix.getUser();
+  state.broadcasterId = user.id;
+  await state.auth.updateLink({ login: user.login, userId: user.id });
+  return state.broadcasterId;
+}
+
+/** The channel's category right now, or null. Never throws at the caller. */
+async function readCurrentCategory() {
+  try {
+    const broadcasterId = await ensureBroadcasterId();
+    const channel = await state.helix.getCurrentChannel(broadcasterId);
+    return channel ? channel.gameId : null;
+  } catch (err) {
+    state.lastError = errText(err);
+    return null;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* The default category (Just Chatting / Games)                        */
+/* ------------------------------------------------------------------ */
+
+function defaultCategoryId() {
+  const key = state.settings.defaultCategory;
+  const cached = state.resolvedFallbacks[key];
+  if (cached && cached.categoryId) return String(cached.categoryId);
+  return watcherModule.FALLBACKS[key].categoryId;
+}
+
+/**
+ * Both fallback ids are resolved by name once a token exists, so a category
+ * that Twitch moved cannot silently send the wrong thing.
+ */
+async function resolveFallbacks() {
+  if (!state.helix) return;
+  for (const [key, fb] of Object.entries(watcherModule.FALLBACKS)) {
+    if (state.resolvedFallbacks[key]) continue;
+    try {
+      const hit = await state.helix.resolveGameIdByName(fb.label);
+      if (hit && hit.gameId) state.resolvedFallbacks[key] = { categoryId: hit.gameId, name: hit.name };
+    } catch (err) {
+      state.lastError = errText(err);
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* The watcher                                                         */
+/* ------------------------------------------------------------------ */
+
+function makeWatcher() {
+  return watcherModule.createWatcher({
+    index: state.index,
+    sendCategory: (categoryId, meta) => sendCategory(categoryId, meta),
+    getCurrentCategory: () => readCurrentCategory(),
+    getDefaultCategory: () => defaultCategoryId(),
+    onUncategorised: async () => {
+      // A library game is running and still has no category. That is the
+      // watcher's own re-resolve hook: ask now rather than after a restart.
+      const before = Object.keys(state.map.entries || {}).length;
+      await resolveCategories(false);
+      applyResolved();
+      return Object.keys(state.map.entries || {}).length > before;
+    },
+    log: (m) => console.log(m),
+  });
+}
+
+/**
+ * Turn the watcher on or off.
+ *
+ * Arming reconciles the channel once ('arm'), which is RNGesus's behaviour and
+ * the reason a game quit while the watcher was off does not leave a dead
+ * category behind.
+ */
+async function setWatching(enabled, opts = {}) {
+  if (!enabled) {
+    if (state.watcher) state.watcher.stop();
+    state.settings.watchOn = false;
+    await saveSettings();
+    return { ok: true, armed: false };
+  }
+
+  const status = await state.auth.getStatus();
+  if (!status.linked) {
+    return { ok: false, armed: false, error: 'Authorize with Twitch first. Nothing is switched on your channel until you do.' };
+  }
+
+  if (opts.refresh || !state.index.entries.length) {
+    await buildIndex();
+  }
+  await resolveFallbacks();
+  if (opts.refresh) await resolveCategories(false);
+
+  // The watcher is rebuilt on every arm so a stopped one never keeps a stale
+  // process table or a stale category cache.
+  if (state.watcher) state.watcher.stop();
+  state.watcher = makeWatcher();
+  state.watcher.start('arm');
+  state.settings.watchOn = true;
+  await saveSettings();
+  return { ok: true, armed: true };
+}
+
+/* ------------------------------------------------------------------ */
+/* Boot                                                                */
+/* ------------------------------------------------------------------ */
+
+async function startCore() {
+  await loadSettings();
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  state.map = await categoryMap.load(MAP_FILE);
+
+  // THE CLIENT. No secret, no store on disk: twitch-auth.js is given the
+  // in-memory store and finds SHIPPED_CLIENT_ID, so it links by PKCE.
+  state.auth = createTwitchAuth({ store: createMemoryStore(), redirectUri: REDIRECT_URI });
+  state.helix = createTwitchHelix({ auth: state.auth });
+
+  state.started = true;
+
+  // The remembered "on" is honoured here — the toggle comes back the way the
+  // user left it. A fresh install has no settings file at all, so it is off.
+  // Nothing is armed yet: arming needs a link, and a link needs the user.
+  if (state.settings.watchOn) {
+    console.log('[watcher] the toggle was on last time; it arms again once Twitch is authorized');
+  }
+}
+
+/**
+ * Rebuild the Steam index off the request path.
+ *
+ * Walking five Steam libraries for .exe candidates takes tens of seconds cold,
+ * which is far too long to hold the page hostage: the window opens first, the
+ * page says "reading steam", and the list fills in when the scan lands.
+ */
+async function startIndexScan() {
+  state.scanning = true;
+  await buildIndex();
+  state.scanning = false;
+  const autoCount = state.index.entries.filter((e) => e && e.source === 'auto').length;
+  const root = state.index.stats && state.index.stats.autoStats ? state.index.stats.autoStats.steamRoot : null;
+  console.log(`[steam] ${autoCount} installed game(s) indexed from ${root || '(steam not found)'}`);
+
+  // A remembered "on" can only be honoured now: arming reads the index, and it
+  // reconciles the channel, which needs a link. No link at boot means the
+  // toggle stays off on screen and the user presses Authorize.
+  if (state.settings.watchOn) {
+    try {
+      const status = await state.auth.getStatus();
+      if (status.linked) {
+        resolveFallbacks().catch(() => {});
+        resolveCategories(false).catch(() => {});
+        await setWatching(true, { refresh: false });
+        console.log('[watcher] re-armed from the saved setting');
+      }
+    } catch {
+      /* the toggle simply stays off */
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Routes                                                              */
+/* ------------------------------------------------------------------ */
+
+async function handle(req, res) {
+  const url = new URL(req.url, `http://localhost:${PORT}`);
+  const p = url.pathname;
+
+  try {
+    /* ---- the one page ------------------------------------------- */
+    if ((p === '/' || p === '/index.html') && req.method === 'GET') {
+      const html = await fs.readFile(path.join(ROOT, 'public', 'index.html'), 'utf8');
+      return text(res, 200, html);
+    }
+    if (p === '/app.js' && req.method === 'GET') {
+      const js = await fs.readFile(path.join(ROOT, 'public', 'app.js'), 'utf8');
+      return text(res, 200, js, 'application/javascript');
+    }
+    if (p === '/styles.css' && req.method === 'GET') {
+      const css = await fs.readFile(path.join(ROOT, 'public', 'styles.css'), 'utf8');
+      return text(res, 200, css, 'text/css');
+    }
+
+    /* ---- auth -------------------------------------------------- */
+    if (p === '/api/link' && req.method === 'POST') {
+      if (!SHIPPED_CLIENT_ID) {
+        return json(res, 500, { ok: false, error: 'This build has no Twitch client ID registered in it.' });
+      }
+      const attempt = await state.auth.buildAuthorizeUrl({ forceVerify: true });
+      return json(res, 200, { ok: true, url: attempt.url });
+    }
+
+    if (p === '/api/twitch/callback' && req.method === 'GET') {
+      const refused = url.searchParams.get('error');
+      if (refused) {
+        return text(res, 400, pageResult('Twitch refused the authorization', 'Twitch said: ' + escapeHtml(refused)));
+      }
+      try {
+        await state.auth.handleCallback(url.searchParams.get('code') || '', url.searchParams.get('state') || '');
+        const user = await state.helix.getUser();
+        await state.auth.updateLink({ login: user.login, userId: user.id });
+        state.broadcasterId = user.id;
+        state.lastError = null;
+        // A token exists now, so the Steam rows can finally get categories.
+        resolveFallbacks().catch(() => {});
+        resolveCategories(false).catch(() => {});
+        return text(res, 200, pageResult(
+          'Authorized',
+          'Linked as <b>' + escapeHtml(user.displayName || user.login) + '</b>. Close this window and go back to the app.'
+        ));
+      } catch (err) {
+        state.lastError = errText(err);
+        return text(res, 400, pageResult('Could not authorize Twitch', escapeHtml(errText(err))));
+      }
+    }
+
+    /* ---- state ------------------------------------------------- */
+    if (p === '/api/state' && req.method === 'GET') {
+      const status = await state.auth.getStatus();
+      return json(res, 200, {
+        ok: true,
+        app: { name: APP_NAME, version: VERSION },
+        linked: Boolean(status.linked),
+        login: status.login || null,
+        usingShippedApp: Boolean(status.usingShippedApp),
+        pkce: Boolean(status.pkce),
+        watching: Boolean(state.watcher && state.watcher.armed),
+        watchOn: Boolean(state.settings.watchOn),
+        lastSend: state.lastSend,
+        sends: state.sends,
+        lastError: state.lastError,
+        defaultCategory: {
+          key: state.settings.defaultCategory,
+          categoryId: defaultCategoryId(),
+          label: watcherModule.FALLBACKS[state.settings.defaultCategory].label,
+        },
+        choices: Object.entries(watcherModule.FALLBACKS).map(([key, fb]) => {
+          const cached = state.resolvedFallbacks[key];
+          return {
+            key,
+            categoryId: cached && cached.categoryId ? String(cached.categoryId) : fb.categoryId,
+            label: fb.label,
+          };
+        }),
+        games: summarizeGames(),
+        scanning: Boolean(state.scanning),
+        steam: state.index.stats && state.index.stats.autoStats
+          ? { steamRoot: state.index.stats.autoStats.steamRoot, libraries: state.index.stats.autoStats.libraries }
+          : null,
+        indexError: state.indexError,
+        // The token story, said in the app's own words, is in the page. This
+        // boolean is the only thing the server confirms about it.
+        tokenInMemoryOnly: true,
+      });
+    }
+
+    /* ---- the settings the page can change ---------------------- */
+    if (p === '/api/default-category' && req.method === 'POST') {
+      const body = await readBody(req);
+      const raw = String(body.key || '').trim();
+      const ALIASES = { 'just-chatting': 'justChatting', 'games-demos': 'gamesDemos' };
+      const wanted = ALIASES[raw] || raw;
+      if (!watcherModule.FALLBACKS[wanted]) {
+        return json(res, 400, { ok: false, error: 'unknown default category: ' + (wanted || '(empty)') });
+      }
+      state.settings.defaultCategory = wanted;
+      const saved = await saveSettings();
+      return json(res, saved.ok ? 200 : 500, { ok: saved.ok, error: saved.error || null });
+    }
+
+    /* ---- the watcher toggle ------------------------------------ */
+    if (p === '/api/watch' && req.method === 'POST') {
+      const body = await readBody(req);
+      const enabled = body.enabled === undefined ? true : Boolean(body.enabled);
+      const result = await setWatching(enabled, { refresh: enabled });
+      return json(res, result.error ? 400 : 200, result);
+    }
+
+    /* ---- rescan: rebuild the library, re-ask Twitch about everything */
+    if (p === '/api/rescan' && req.method === 'POST') {
+      await buildIndex();
+      const result = await resolveCategories(true);
+      applyResolved();
+      if (state.watcher && state.watcher.armed) {
+        // The running watcher holds the previous lookup; re-arm so it sees the
+        // new one. 'arm' is the reconcile event and re-reads the channel once.
+        await setWatching(true, { refresh: false });
+      }
+      return json(res, 200, { ok: true, ...result });
+    }
+
+    /* ---- paths that set a category ----------------------------- */
+    if (p === '/api/category' && req.method === 'POST') {
+      const body = await readBody(req);
+
+      // (a) by id: a row in the list already carries its resolved id.
+      if (body.categoryId) {
+        const result = await sendCategory(body.categoryId, { reason: body.reason || 'picked', gameName: body.gameName || null });
+        return json(res, 200, { ok: true, ...result });
+      }
+
+      // (b) by game: resolve the appid through the same chain the watcher uses.
+      if (body.appid) {
+        const appid = String(body.appid).trim();
+        const row = state.index.entries.find((e) => e && String(e.appid) === appid);
+        if (!row) return json(res, 404, { ok: false, error: 'No installed Steam game with that appid.' });
+        if (!row.categoryId) {
+          await resolveCategories(false);
+          applyResolved();
+        }
+        const known = state.map.entries[appid];
+        const categoryId = row.categoryId || (known && known.categoryId) || null;
+        if (!categoryId) {
+          return json(res, 422, {
+            ok: false,
+            error: 'Twitch has no category named "'
+              + nameMatch.stripTitle(row.name || row.exe || '')
+              + '". Pick one of the suggestions, or type the category name instead.',
+            gameName: row.name || row.exe,
+            suggestable: true,
+          });
+        }
+        const result = await sendCategory(categoryId, { reason: 'picked game', gameName: row.name || row.exe });
+        return json(res, 200, { ok: true, ...result });
+      }
+
+      // (c) by typed name: exact-or-refused, then set.
+      if (body.name) {
+        const wanted = String(body.name).trim();
+        if (wanted.length < 2) return json(res, 400, { ok: false, error: 'Type at least two characters of a category name.' });
+        const hit = await state.helix.resolveGameIdByName(wanted);
+        if (!hit || !hit.gameId) {
+          return json(res, 404, { ok: false, error: 'Twitch has no category called "' + wanted + '".' });
+        }
+        // Same standard as the game path: the name Twitch returned must be the
+        // name asked for, or at least the same once edition noise is removed.
+        if (!nameMatch.acceptsName(wanted, hit.name)) {
+          const near = await state.helix.searchCategories(wanted, { limit: 5 }).catch(() => []);
+          return json(res, 409, {
+            ok: false,
+            error: 'Twitch answered with "' + hit.name + '", which is not the category you typed. Nothing was sent.',
+            suggestions: near.map((r) => ({ id: r.id, name: r.name })),
+          });
+        }
+        const result = await sendCategory(hit.gameId, { reason: 'typed name', gameName: null });
+        return json(res, 200, { ok: true, ...result });
+      }
+
+      return json(res, 400, { ok: false, error: 'Nothing to set: give a categoryId, an appid or a name.' });
+    }
+
+    /* ---- picker: search Twitch by text ------------------------- */
+    if (p === '/api/search' && req.method === 'GET') {
+      const q = String(url.searchParams.get('q') || '').trim();
+      if (q.length < 2) return json(res, 200, { ok: true, results: [] });
+      const rows = await state.helix.searchCategories(q, { limit: 20 });
+      return json(res, 200, { ok: true, results: rows.map((r) => ({ id: r.id, name: r.name })) });
+    }
+
+    /* ---- suggest: a game with no match, and what Twitch calls it ---- */
+    if (p === '/api/suggest' && req.method === 'POST') {
+      const body = await readBody(req);
+      const appid = String(body.appid || '').trim();
+      if (!appid) return json(res, 400, { ok: false, error: 'No game was named.' });
+      const status = await state.auth.getStatus();
+      if (!status.linked) {
+        return json(res, 400, { ok: false, error: 'Authorize with Twitch first: the suggestions come from Twitch.' });
+      }
+      const result = await suggestForAppid(appid);
+      return json(res, 200, { ok: true, ...result });
+    }
+
+    /* ---- assign: the user picked one, so remember it and set it ---- */
+    if (p === '/api/assign' && req.method === 'POST') {
+      const body = await readBody(req);
+      const appid = String(body.appid || '').trim();
+      const categoryId = String(body.categoryId || '').trim();
+      if (!appid || !categoryId) {
+        return json(res, 400, { ok: false, error: 'Give both the game and the category you picked.' });
+      }
+      const status = await state.auth.getStatus();
+      if (!status.linked) {
+        return json(res, 400, { ok: false, error: 'Authorize with Twitch first: nothing can be set on your channel until you do.' });
+      }
+      const result = await assignCategory(appid, categoryId);
+      return json(res, 200, { ok: true, ...result });
+    }
+
+    return json(res, 404, { ok: false, error: 'not found' });
+  } catch (err) {
+    state.lastError = errText(err);
+    console.error('[error] ' + errText(err));
+    return json(res, 500, { ok: false, error: errText(err), code: err.code || null });
+  }
+}
+
+/**
+ * The installed games the page lists, with the category id beside the name.
+ * No art, no stats: the list exists to be clicked.
+ */
+function summarizeGames() {
+  const rows = state.index.entries.filter((e) => e && e.source === 'auto' && e.appid);
+  const seen = new Set();
+  const out = [];
+  for (const row of rows) {
+    const key = String(row.appid);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const known = state.map.entries[key];
+    const categoryId = row.categoryId || (known && known.via !== 'none' ? known.categoryId : null) || null;
+    out.push({
+      appid: key,
+      game: String(row.name || row.exe || key),
+      exe: row.exe || null,
+      categoryId: categoryId ? String(categoryId) : null,
+      categoryName: categoryId && known && known.name ? String(known.name) : null,
+      // A recorded negative: Twitch was asked and had no such category. The
+      // page says so, and it is not asked again until a rescan.
+      noMatch: Boolean(!categoryId && known && known.via === 'none'),
+      stripped: nameMatch.stripTitle(row.name || row.exe || ''),
+    });
+  }
+  out.sort((a, b) => a.game.localeCompare(b.game));
+  return out;
+}
+
+function escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/** The little page Twitch's redirect lands on. */
+function pageResult(title, body) {
+  return '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    + '<title>' + escapeHtml(title) + '</title>'
+    + '<style>body{background:#000;color:#fff;font:300 24px/1.35 "Helvetica Neue",Helvetica,Arial,sans-serif;'
+    + 'padding:64px;max-width:900px}h1{font-weight:200;font-size:56px;line-height:1;margin:0 0 32px;'
+    + 'text-transform:lowercase}em{color:#ff4612;font-style:normal}b{font-weight:300}</style></head><body>'
+    + '<h1>' + escapeHtml(title.toLowerCase()) + '</h1><p>' + body + '</p></body></html>';
+}
+
+/* ------------------------------------------------------------------ */
+/* Listen — loopback only, both families, port 4780                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Two listeners, one per loopback family, exactly as RNGesus does it. Windows
+ * resolves `localhost` to ::1 first, so an IPv4-only bind would send Twitch's
+ * redirect to a dead socket. Omitting the host would bind every interface,
+ * which a port that can change a broadcast must never do.
+ */
+const LOOPBACK_HOSTS = ['127.0.0.1', '::1'];
+
+function listenOn(server, host) {
+  return new Promise((resolve, reject) => {
+    const onError = (err) => reject(err);
+    server.once('error', onError);
+    server.listen(PORT, host, () => {
+      server.removeListener('error', onError);
+      resolve();
+    });
+  });
+}
+
+(async () => {
+  await startCore();
+
+  const servers = LOOPBACK_HOSTS.map(() => http.createServer((req, res) => { handle(req, res); }));
+  const bound = [];
+  for (let i = 0; i < LOOPBACK_HOSTS.length; i++) {
+    try {
+      await listenOn(servers[i], LOOPBACK_HOSTS[i]);
+      bound.push(LOOPBACK_HOSTS[i]);
+    } catch (err) {
+      console.log('[listen] ' + LOOPBACK_HOSTS[i] + ':' + PORT + ' refused (' + (err.code || err.message) + ')');
+    }
+  }
+  if (!bound.length) {
+    console.error('Could not listen on ' + LOOPBACK_HOSTS.join(' or ') + ' port ' + PORT + '.');
+    console.error('Another program is probably using it. Close that, then start this again.');
+    process.exit(1);
+  }
+
+  console.log('');
+  console.log('  ' + APP_NAME + ' ' + VERSION);
+  console.log('  http://localhost:' + PORT + '  (loopback only: ' + bound.join(', ') + ')');
+  console.log('  Twitch tokens live in memory only and are discarded when this window closes.');
+  console.log('');
+
+  // The scan starts after the page can be served, so the window is never blank.
+  if (bound.length) startIndexScan().catch((e) => console.log('[steam] scan failed: ' + errText(e)));
+
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => {
+      // Nothing to flush: the tokens are heap objects and they die with us.
+      for (const sv of servers) { try { sv.close(); } catch { /* already closed */ } }
+      console.log('[exit] tokens discarded');
+      process.exit(0);
+    });
+  }
+})().catch((err) => {
+  console.error('Failed to start: ' + errText(err));
+  process.exit(1);
+});

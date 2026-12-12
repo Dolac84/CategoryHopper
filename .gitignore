@@ -1,0 +1,11 @@
+# local runtime state — never committed
+data/
+node_modules/
+.measure-data/
+*.log
+.proof-server.log
+
+# local builds
+dist/
+*.zip
+*.exe
