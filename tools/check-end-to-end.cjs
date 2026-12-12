@@ -1,4 +1,5 @@
 'use strict';
+const fs = require('node:fs');
 /* tools/check-end-to-end.cjs — does a category actually get set?
  *
  * This is the closest thing to a live run that can be done without Dolac's
@@ -116,13 +117,17 @@ function stubFetch(url, opts = {}) {
 
   globalThis.fetch = stubFetch;
 
-  const { createMemoryStore } = require(path.join(ROOT, 'memory-store.js'));
+  const { createTokenStore } = require(path.join(ROOT, 'token-store.js'));
   const { createTwitchAuth } = require(path.join(ROOT, 'twitch-auth.js'));
   const { createTwitchHelix } = require(path.join(ROOT, 'twitch-helix.js'));
   const nameMatch = require(path.join(ROOT, 'name-match.js'));
 
   // ---- 1. the PKCE link, end to end ----
-  const store = createMemoryStore();
+  // The same store the app now ships, pointed at a scratch file so the harness
+  // never touches the real link and has nothing to clean up afterwards.
+  const storeFile = path.join(ROOT, '.e2e-link-' + process.pid + '.enc');
+  const store = createTokenStore({ filePath: storeFile, machineSeed: () => 'e2e-seed' });
+  process.on('exit', () => { try { fs.unlinkSync(storeFile); } catch { /* already gone */ } });
   const auth = createTwitchAuth({ store, redirectUri: 'http://localhost:4780/api/twitch/callback' });
   const helix = createTwitchHelix({ auth });
 

@@ -2,11 +2,10 @@
  *
  * type: two weights only (200 large, 300 small). 20px floor, nothing below.
  * colour: monochrome + one accent. every colour is a variable so the theme
- * toggle cannot leave a hardcoded value behind. */
+ * toggle and the accent picker cannot leave a hardcoded value behind. */
 
 :root {
   --font: "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --accent: #ff4612;
   --bg: #000000;
   --text: #ffffff;
   --text-secondary: #6b7280;
@@ -27,6 +26,28 @@
   --panel: #c7ccd3;
   color-scheme: light;
 }
+
+/* ---- accents -------------------------------------------------------
+ * One property drives the whole app: --accent. --on-accent is the text
+ * that sits on top of it, chosen per colour so it stays readable.
+ * --accent-ink is the accent used as text on the page background, which
+ * needs darkening in the light theme and nothing in the dark one. */
+
+html {
+  --accent: #ff4612;
+  --on-accent: #000000;
+}
+html[data-accent="hopper-orange"]  { --accent: #ff4612; --on-accent: #000000; }
+html[data-accent="signal-teal"]    { --accent: #14b8a6; --on-accent: #000000; }
+html[data-accent="cold-cyan"]      { --accent: #38bdf8; --on-accent: #000000; }
+html[data-accent="plasma-magenta"] { --accent: #f472b6; --on-accent: #000000; }
+html[data-accent="acid-lime"]      { --accent: #a3e635; --on-accent: #000000; }
+html[data-accent="dusk-violet"]    { --accent: #a78bfa; --on-accent: #000000; }
+html[data-accent="ember-amber"]    { --accent: #fbbf24; --on-accent: #000000; }
+html[data-accent="burnt-rose"]     { --accent: #d9576e; --on-accent: #000000; }
+
+:root { --accent-ink: var(--accent); }
+[data-theme="light"] { --accent-ink: color-mix(in srgb, var(--accent) 58%, #000); }
 
 * { transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease; box-sizing: border-box; }
 
@@ -55,32 +76,79 @@ header {
   padding: 0 var(--space-md);
 }
 
-header .mark { color: #000; font-size: 26px; line-height: 1; }
-header .title { color: #000; font-weight: 300; font-size: 20px; letter-spacing: 0.01em; }
-header .ver { color: #000; font-weight: 300; font-size: 20px; opacity: 0.6; margin-left: auto; }
+header .mark { color: var(--on-accent); font-size: 26px; line-height: 1; }
+header .title { color: var(--on-accent); font-weight: 300; font-size: 20px; letter-spacing: 0.01em; }
+header .ver { color: var(--on-accent); font-weight: 300; font-size: 20px; opacity: 0.6; margin-left: auto; }
 
-#theme {
+#theme, .accentPick select {
   background: none;
   border: 0;
-  color: #000;
-  font-size: 24px;
+  color: var(--on-accent);
+  font-size: 20px;
   line-height: 1;
   cursor: pointer;
   padding: 0 4px;
   font-family: var(--font);
+  text-transform: lowercase;
 }
+
+.accentPick { display: inline-flex; align-items: center; }
+.accentPick select {
+  border: 1px solid color-mix(in srgb, var(--on-accent) 35%, transparent);
+  padding: 6px 8px;
+  min-height: 32px;
+  border-radius: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  max-width: 190px;
+}
+.accentPick select:focus-visible { outline: 2px solid var(--on-accent); outline-offset: 2px; }
+.accentPick option { background: var(--panel); color: var(--text); }
+
+.sr {
+  position: absolute;
+  width: 1px; height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ---- tabs ---- */
+
+.tabs {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  max-width: 1100px;
+  margin: var(--space-sm) auto 0;
+  padding: 0 var(--space-md);
+  border-bottom: 1px solid var(--line);
+}
+.tabs .tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 10px 8px;
+  min-height: 40px;
+  font-size: 20px;
+  color: var(--text-secondary);
+}
+.tabs .tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.tabs #installBtn { margin-left: auto; }
 
 main {
   max-width: 1100px;
   margin: 0 auto;
   padding: 0 var(--space-md) var(--space-lg);
 }
+main[hidden] { display: none; }
+.tabs + main { padding-top: 0; }
 
 .block {
   border-top: 1px solid var(--line);
   padding: var(--space-sm) 0;
 }
-.block:first-of-type { border-top: 0; margin-top: var(--space-sm); }
+main > .block:first-child { border-top: 0; margin-top: var(--space-sm); }
 
 h2 {
   font-weight: 200;
@@ -112,7 +180,7 @@ h2 {
   color: var(--text-secondary);
   font-weight: 300;
 }
-.note.warn { color: var(--accent); }
+.note.warn { color: var(--accent-ink); }
 
 button {
   font-family: var(--font);
@@ -130,8 +198,8 @@ button {
 }
 button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { opacity: 0.45; cursor: default; }
-button.primary { background: var(--accent); border-color: var(--accent); color: #000; }
-button.primary:hover:not(:disabled) { background: var(--text); border-color: var(--text); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button.primary:hover:not(:disabled) { background: var(--text); border-color: var(--text); color: var(--bg); }
 
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
@@ -184,7 +252,7 @@ input[type="text"] { text-transform: none; }
 /* ---- chips ---- */
 
 .chip { padding: 10px 18px; }
-.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #000; }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
 /* ---- game list ---- */
 
@@ -200,10 +268,54 @@ input[type="text"] { text-transform: none; }
 .games li {
   border-bottom: 1px solid var(--line);
   display: grid;
-  grid-template-columns: 1fr auto;
-  gap: var(--space-sm);
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  gap: var(--space-xs);
   align-items: center;
-  padding: 12px 0;
+  padding: 8px 0;
+}
+
+/* the picture: a small portrait capsule with the initials tile underneath, so
+ * an image that has not arrived (or never will) shows the tile, not a hole */
+.games .artwrap {
+  position: relative;
+  display: block;
+  width: 40px;
+  height: 54px;
+  flex: none;
+}
+
+.games .art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  /* an image's alt text must never spill out as a broken-image caption */
+  font-size: 0;
+  color: transparent;
+}
+.games img.art.loaded { opacity: 1; }
+
+.games .art.placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 300;
+  letter-spacing: 0.06em;
+  color: var(--text);
+  text-transform: uppercase;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  text-align: center;
+  line-height: 1;
+  opacity: 1;
 }
 
 .games .gname { font-size: 20px; letter-spacing: 0.01em; overflow-wrap: anywhere; text-transform: none; }
@@ -223,9 +335,43 @@ input[type="text"] { text-transform: none; }
   align-items: center;
   padding: 4px 0 16px;
   border-bottom: 1px solid var(--line);
-  padding-left: var(--space-xs);
+  padding-left: calc(40px + var(--space-xs));
 }
 .games li.suggestRow .note { max-width: 60ch; }
+
+/* ---- console ---- */
+
+.console {
+  margin: var(--space-sm) 0 0;
+  padding: 16px;
+  height: 460px;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 15px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  text-transform: none;
+}
+.console .ln { display: block; }
+.console .ts { color: var(--text-secondary); }
+.console .lv-warn { color: var(--accent-ink); }
+.console .lv-error { color: var(--accent-ink); font-weight: 400; }
+.console .empty { color: var(--text-secondary); }
+
+/* ---- offline notice: the installed app with no server behind it ---- */
+
+#offlineBar {
+  display: none;
+  background: var(--accent);
+  color: var(--on-accent);
+  padding: 10px var(--space-md);
+  font-size: 20px;
+}
+body.offline #offlineBar { display: block; }
 
 footer {
   border-top: 1px solid var(--line);
@@ -237,10 +383,15 @@ footer {
   font-weight: 300;
 }
 
-@media (max-width: 1024px) { header { padding: 0 32px; } main { padding: 0 32px 96px; } }
+@media (max-width: 1024px) { header { padding: 0 32px; } main, .tabs { padding-left: 32px; padding-right: 32px; } main { padding-bottom: 96px; } }
 @media (max-width: 768px) {
-  header { padding: 0 24px; }
-  main { padding: 0 24px 64px; }
-  .games li { grid-template-columns: 1fr; gap: 8px; }
+  header { padding: 0 24px; gap: 10px; }
+  header .title { display: none; }
+  .accentPick select { max-width: 150px; }
+  main, .tabs { padding-left: 24px; padding-right: 24px; }
+  main { padding-bottom: 64px; }
+  .games li { grid-template-columns: 40px minmax(0, 1fr); }
+  .games li button { grid-column: 2; justify-self: start; }
+  .games li.suggestRow { padding-left: 0; }
   input[type="text"] { width: 100%; }
 }

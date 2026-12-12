@@ -1,9 +1,20 @@
 # CategoryHopper
 
 Sets your Twitch category to whatever Steam game you are playing. That is the
-whole app: no roulette, no library browser, no art, no stats.
+whole app: no roulette, no library browser, no stats.
 
-Version 1.1.0.
+Version 1.2.0. This is a local web app that installs like an app: run it, then
+use **install app** in its own window and it opens as a window from then on,
+not a browser tab.
+
+New in 1.2.0:
+
+- **game art** in the installed-games list, from Steam's own CDN, no key
+- **accent colours** — eight choices from the dropdown in the header, remembered
+- **an in-app console tab** — the server runs with no window and its output
+  lives there
+- **stays signed in** — the refresh token is kept on this PC, encrypted, with a
+  **revoke authorization** button that kills it here and at Twitch
 
 It is lifted out of RNGesus, so the fiddly part — matching a Steam game name to
 a Twitch category — is RNGesus's own code, widened. Everything it learns, it
@@ -16,7 +27,8 @@ refresh, no snapshot to download, and no key to keep alive.
 
 Node 20 or newer. No install step, no dependencies, nothing to build.
 
-Double-click **`start.bat`**. It starts the app and opens the page in Edge.
+Double-click **`start.bat`**. It starts the server with no window at all, then
+opens the app as its own Edge window (`--app=`, not a tab).
 
 Or from a terminal, in this folder:
 
@@ -24,12 +36,31 @@ Or from a terminal, in this folder:
 node server.js
 ```
 
-then open <http://localhost:4780> yourself.
+then open <http://localhost:4780> yourself. Run from a terminal it does print to
+that terminal, which is the point: the silence is for the double-click path.
 
-Close the window (or Ctrl-C the server) to stop it.
+**The server is silent.** Started from `start.bat` it writes nothing to a console
+window. Everything it would have printed goes to the app's **console** tab and to
+`data/server.log` (capped, rotated). If it fails before the app can be reached,
+`start.bat` shows the tail of `data/server.log` and waits, so a startup failure
+is still visible. `CATEGORYHOPPER_ECHO=1` in the environment puts it back on
+stdout for a debugging run.
 
-`start.bat` uses Edge because that is what is on this machine. Any browser works
-— the page is a plain local page.
+Close the app window to stop it (or Ctrl-C the server, in the terminal path).
+Closing the browser window alone leaves the server running; that is deliberate,
+because the PWA window reopens against it.
+
+### installing it as an app
+
+With the app open, the **install app** button appears in the tab bar once the
+browser offers it. Install, then launch it from the Start menu or the shortcut
+it creates: it opens as its own window, no address bar. If the server is not
+running, the installed window says **server not running** and how to start it
+rather than hanging on a blank page.
+
+`start.bat` is unchanged in what it does — it still starts the server. The PWA
+is only the window in front of it.
+
 
 ---
 
@@ -48,17 +79,33 @@ the flow Twitch requires for an app that cannot hold a secret.
 The only permission it asks for is `channel:manage:broadcast`. That is the
 narrowest scope that can change a category, and it is the only one requested.
 
-### the token is not kept
+### where the token lives
 
-Your Twitch token is held in **memory only**. It is never written to a file, the
-registry, a cookie or browser storage — there is no vault, no `secrets.bin`, and
-nothing to find on disk afterwards. When the app's window closes the token goes
-with it, so **closing the app signs you out** and the next launch asks for one
-approval click again.
+As of 1.2.0 the app **stays signed in across restarts**, at Dolac's instruction;
+1.1.0 and earlier dropped the token on exit.
 
-What the app does keep, in `data/`, is the list of which Steam game maps to which
-Twitch category, plus your default-category choice. Those are just names and
-public category ids — no credential, and you can delete the folder at any time.
+- The **refresh token** is written to `data/twitch-link.enc` — one AES-256-GCM
+  ciphertext. The key comes from scrypt over this machine's values plus a random
+  salt stored beside the ciphertext, using Node's own `crypto`. Built-in only,
+  nothing to install.
+- The **access token** is never written anywhere; it lives in memory and is
+  refreshed silently when it expires.
+- Nothing is written in plaintext, and the app never logs a token. The console
+  tab scrubs token-shaped text before anything reaches the page.
+- If the file cannot be decrypted — copied to another machine, edited, corrupted,
+  or written by an older version — the app **fails closed**: it starts
+  un-authorized and asks for one approval click. It does not crash and does not
+  half-link.
+- **revoke authorization**, in the authorize block, deletes the local file and
+  asks Twitch to revoke the grant. If Twitch cannot be reached, it says so
+  plainly, clears the local half anyway, and tells you to remove the app in
+  Twitch settings if you want it gone there too.
+
+What else the app keeps in `data/`: which Steam game maps to which Twitch
+category, your default-category choice, the server log, and the art-address
+cache. All of it rebuilds itself; delete the folder at any time and you lose the
+learned map and nothing else.
+
 
 ---
 
@@ -95,9 +142,29 @@ unlinked.
 Steam API key, no web request, read-only. On this machine it found **254 games
 across 4 libraries**.
 
-Each row shows the game and, in grey, the Twitch category it resolved to, with
-the category id in parentheses — the same `name (id)` form RNGesus uses. Click
-**set this** to send it.
+Each row shows a small portrait of the game, the name, and in grey the Twitch
+category it resolved to with the id in parentheses — the same `name (id)` form
+RNGesus uses. Click **set this** to send it.
+
+**The art** comes from Steam's public image CDN, which needs no key: the address
+is arithmetic from the appid that is already in the library. Three tiers, first
+one that answers:
+
+1. portrait `.../apps/<appid>/library_600x900.jpg`
+2. header `.../apps/<appid>/header.jpg`
+3. Steam's *content-hashed* header, which newer games are the only ones to have
+   — it cannot be computed, so Steam's keyless store endpoint is asked once per
+   game and the answer is cached in `data/art-cache.json`. That file is written
+   by the app and rebuilt by it; there is nothing to maintain.
+
+If none answers, the row draws an initials tile in the app's own style. There is
+never a broken-image icon. Images load lazily — `loading="lazy"`, so a row far
+down the list is not fetched until it is scrolled near — and a game's looked-up
+address is remembered for the session. Offline, the list still works with tiles.
+
+On his library: **254 of 254** have art — 147 portrait, 1 header, 106 from the
+hashed header. None needs the initials tile.
+
 
 ### 3. a game that did not match — **find category**
 
@@ -184,14 +251,39 @@ are refused outright, because a wrong category is broadcast, not just ugly.
 
 ---
 
+## accent colours
+
+The dropdown in the header offers eight: hopper orange (the default), signal
+teal, cold cyan, plasma magenta, acid lime, dusk violet, ember amber, burnt rose.
+The choice is saved in the browser's localStorage, so it survives a reload, and
+it drives one CSS property — the header, focus rings, the on-switch, pressed
+chips and warning text all follow it. Text on the accent stays black at every
+option, which is why each accent is a light, saturated colour rather than a dark
+one.
+
+---
+
+## the console tab
+
+The server prints nothing to a window. Its own output — including the startup
+lines that name the version and the port — is kept in a ring buffer of the last
+**500 lines** and shown in the **console** tab, newest at the bottom,
+auto-scrolling. New lines arrive live over a server-sent event stream. **clear**
+empties the view, not the server's copy. The same lines are appended to
+`data/server.log`, rotated past 256 KB, which is what you read if the server dies
+before the app can open.
+
+---
+
 ## what it does not do
 
 - It does not tell whether you are actually live. It changes the category of
   your channel; a category set while offline is simply there when you go live.
 - It only detects **Steam** games. A game launched from Epic, GOG or a bare
   `.exe` is invisible to the watcher — use the typed-name box for those.
-- It does not run in the background or at startup. Close the window and it is
-  gone, tokens included.
+- It does not run in the background or at startup by itself. It stays quiet
+  until you start it; once started, the installed app window can be closed and
+  reopened without stopping the server.
 - It does not use **IGDB**. IGDB needs your own Twitch application and a client
   secret, which would mean a developer console, and that is the thing this app
   exists to avoid. What that costs: a game whose Steam title differs from
@@ -215,14 +307,16 @@ README of 1.0.0 named the port sources at RNGesus `Dolac84/RNGesus`,
 | `steam-library.js` | VDF parsing, library discovery, exe picking, noise filters | RNGesus, unchanged |
 | `name-match.js` | `normalizeName` / `matchKey` / `similarity` / `looksLikeATitle`, **widened in 1.1.0** | RNGesus, then this app |
 | `resolve-plan.js` | which games to ask about, under which name, and what a miss records — **new in 1.1.0** | this app |
-| `memory-store.js` | the store `twitch-auth.js` writes to — replaces `secrets.js` | this app |
+| `token-store.js` | the encrypted on-disk link **new in 1.2.0** — replaces `memory-store.js` | this app |
+| `logger.js` | the ring buffer, the redaction and the log file **new in 1.2.0** | this app |
+| `steam-art.js` | Steam CDN addresses and the hashed-address lookup **new in 1.2.0** | this app |
 | `server.js` | HTTP routes and the glue | this app |
-| `public/*` | the one page | this app |
+| `public/*` | the one page, the manifest, the service worker, the icons | this app |
 
-The important difference from RNGesus: RNGesus passes `twitch-auth.js` a DPAPI
-vault so a link survives a restart. This app passes it `memory-store.js`, which
-is a plain object on the heap with no file behind it. The auth module is
-identical; only the destination of the token differs.
+The one place this app now differs from RNGesus's shape: RNGesus hands
+`twitch-auth.js` a DPAPI vault; 1.1.0 handed it a heap object; 1.2.0 hands it
+`token-store.js`, an AES-256-GCM file keyed to this machine. The auth module is
+still identical — only the store behind it changes.
 
 ---
 
@@ -231,7 +325,7 @@ identical; only the destination of the token differs.
 Offline harnesses, no Twitch credential, no network:
 
 ```
-node tools/verify.mjs           # matching, the negative cache, the server, the token story
+node tools/verify.mjs           # matching, the negative cache, the link store, the console ring, the PWA shell
 node tools/check-watcher.cjs    # the real Steam index + watcher decisions
 node tools/check-end-to-end.cjs # the full set, against a stubbed Twitch
 node tools/check-suggest.cjs    # the suggestion path + negative cache, stubbed Twitch
@@ -257,3 +351,14 @@ before anything reaches your channel. Nothing was changed.
 
 **A game shows "no twitch category matched"** — click **find category** and pick
 from the list. If Twitch has nothing for it at all, type the category name.
+
+**The app says "server not running"** — the installed window is open but
+`start.bat` is not. Start it, then reload the window.
+
+**"the saved authorization on this PC could not be opened"** — the stored link
+could not be decrypted (another machine, an edited file, an old version). Click
+**authorize with twitch** once and it is back. Nothing was lost but the sign-in.
+
+**The list has no pictures** — art comes from Steam's CDN, so it needs a network
+connection the first time each game is seen. The initials tiles are the honest
+fallback, and the pictures appear once the CDN answers.

@@ -4,18 +4,43 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CategoryHopper</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="/icons/icon-192.png" sizes="192x192" type="image/png">
+<link rel="apple-touch-icon" href="/icons/icon-192.png">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
+
+<div id="offlineBar">CategoryHopper cannot reach its local server. start.bat on the PC that runs it, then reload.</div>
 
 <header>
   <span class="mark">☻</span>
   <span class="title">CategoryHopper</span>
   <span class="ver" id="ver"></span>
+  <label class="accentPick" title="accent colour">
+    <span class="sr">accent colour</span>
+    <select id="accent" aria-label="accent colour">
+      <option value="hopper-orange">hopper orange</option>
+      <option value="signal-teal">signal teal</option>
+      <option value="cold-cyan">cold cyan</option>
+      <option value="plasma-magenta">plasma magenta</option>
+      <option value="acid-lime">acid lime</option>
+      <option value="dusk-violet">dusk violet</option>
+      <option value="ember-amber">ember amber</option>
+      <option value="burnt-rose">burnt rose</option>
+    </select>
+  </label>
   <button id="theme" type="button" aria-label="switch theme">☀</button>
 </header>
 
-<main>
+<nav class="tabs" role="tablist" aria-label="sections">
+  <button type="button" role="tab" class="tab" data-tab="app" aria-selected="true">app</button>
+  <button type="button" role="tab" class="tab" data-tab="console" aria-selected="false">console</button>
+  <button id="installBtn" type="button" hidden>install app</button>
+</nav>
+
+<main id="panel-app" role="tabpanel">
 
   <!-- ------------------------------------------------ 1. authorize -->
   <section class="block" id="authBlock">
@@ -23,13 +48,17 @@
     <p class="lede" id="authLine">checking…</p>
     <div class="row">
       <button id="linkBtn" class="primary" type="button">authorize with twitch</button>
+      <button id="revokeBtn" type="button" hidden>revoke authorization</button>
       <span class="note" id="authNote"></span>
     </div>
+    <p class="fine" id="authStorage">
+      the refresh token is kept on this PC, encrypted, so a relaunch stays signed in.
+      the access token lives in memory only. revoke deletes it here and asks twitch to
+      kill the grant too.
+    </p>
     <p class="fine">
       one click opens twitch's own <b>authorize connection</b> page. no developer console,
       no key to paste: this app ships a public client id and signs in with pkce.
-      the token stays in memory and is discarded the moment this window closes, so
-      closing the app signs you out and the next launch asks once more.
     </p>
   </section>
 
@@ -101,6 +130,22 @@
     <p class="note" id="errLine"></p>
   </section>
 
+</main>
+
+<main id="panel-console" role="tabpanel" hidden>
+  <section class="block">
+    <h2>console</h2>
+    <p class="lede">what the server is doing. newest at the bottom, last 500 lines kept.</p>
+    <div class="row">
+      <button id="conClear" type="button">clear</button>
+      <button id="conPing" type="button">test</button>
+      <span class="note" id="conState"></span>
+    </div>
+    <pre class="console" id="consoleOut" aria-live="polite"></pre>
+    <p class="fine" id="consoleFine">
+      the server writes nothing to a terminal window; this is where its output lives.
+    </p>
+  </section>
 </main>
 
 <footer>

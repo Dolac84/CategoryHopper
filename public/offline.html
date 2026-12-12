@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CategoryHopper — server not running</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#000000">
+<link rel="stylesheet" href="/styles.css">
+<style>
+  .offlineMain { max-width: 900px; margin: 96px auto; padding: 0 64px; }
+  .offlineMain h1 { font-weight: 200; font-size: 56px; line-height: 1.05; margin: 0 0 24px; text-transform: lowercase; }
+  .offlineMain p { font-size: 24px; max-width: 62ch; }
+  .offlineMain code { font-family: ui-monospace, Consolas, monospace; font-size: 20px; color: var(--accent); }
+</style>
+</head>
+<body>
+<div id="offlineBar">CategoryHopper cannot reach its local server. start.bat on the PC that runs it, then reload.</div>
+<div class="offlineMain">
+  <h1>server not running</h1>
+  <p>
+    this window is the installed app, but the little server behind it is not
+    answering on <code>localhost:4780</code>. nothing is lost: start it again
+    and reload.
+  </p>
+  <p>
+    run <code>start.bat</code> in the CategoryHopper folder on the PC that runs it.
+    if it was running, open its console tab before closing it next time — the
+    reason it stopped is written there and in <code>data\server.log</code>.
+  </p>
+  <p><button type="button" onclick="location.reload()">try again</button></p>
+</div>
+</body>
+</html>
