@@ -7,11 +7,11 @@
  *      port exists to get right
  *   2. the real server, started as a child process, answering /api/state and
  *      serving the page
- *   3. the token story: after a simulated link the token is in memory, and
- *      after the process exits nothing on disk mentions it
+ *   3. the link store: the refresh token is encrypted at rest, the plaintext
+ *      never reaches the file, and a wrong machine or a corrupt file fails
+ *      closed instead of crashing
  *
- * Twitch is never contacted. The "simulated link" writes tokens straight into
- * the memory store, so no real credential is used and none is printed.
+ * Twitch is never contacted. No real credential is used and none is printed.
  *
  * Run: node tools/verify.mjs
  */
@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import assert from 'node:assert';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const PORT = 4780;
+const PORT = Number(process.env.CATEGORYHOPPER_PORT || 4780);
 const URL_BASE = `http://localhost:${PORT}`;
 
 let pass = 0;
@@ -184,20 +184,22 @@ ok('a manual correction overwrites the negative row', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 2. the in-memory store                                              */
+/* 2. the encrypted link store                                         */
 /* ------------------------------------------------------------------ */
 
-const storeMod = await import(pathToFileURL(path.join(ROOT, 'memory-store.js')).href).then((m) => m.default || m);
+const storeMod = await import(pathToFileURL(path.join(ROOT, 'token-store.js')).href).then((m) => m.default || m);
 
-console.log('\nin-memory token store\n');
+console.log('\nencrypted link store (1.2.0)\n');
+
+const storeDir = fs.mkdtempSync(path.join(ROOT, '.verify-store-'));
 
 await okAsync('a field written is a field read', async () => {
-  const s = storeMod.createMemoryStore();
+  const s = storeMod.createTokenStore({ filePath: path.join(storeDir, 'basic.enc'), machineSeed: () => 'seed-a' });
   await s.set('twitch.refreshToken', 'abcdef123456');
   assert.equal(await s.get('twitch.refreshToken'), 'abcdef123456');
 });
 await okAsync('revoke("twitch") clears the whole group', async () => {
-  const s = storeMod.createMemoryStore();
+  const s = storeMod.createTokenStore({ filePath: path.join(storeDir, 'group.enc'), machineSeed: () => 'seed-a' });
   await s.set('twitch.refreshToken', 'x');
   await s.set('twitch.userId', 'y');
   await s.set('other.keep', 'z');
@@ -206,12 +208,45 @@ await okAsync('revoke("twitch") clears the whole group', async () => {
   assert.equal(await s.get('twitch.refreshToken'), null);
   assert.equal(await s.get('other.keep'), 'z');
 });
-await okAsync('the store has no file backing it', async () => {
-  // The module must not require fs at all: that is the whole claim.
-  const src = fs.readFileSync(path.join(ROOT, 'memory-store.js'), 'utf8');
-  assert.equal(/require\(['"]node:fs/.test(src), false);
-  assert.equal(/require\(['"]fs/.test(src), false);
+await okAsync('the file on disk is ciphertext, not the token', async () => {
+  const f = path.join(storeDir, 'plain-check.enc');
+  const s = storeMod.createTokenStore({ filePath: f, machineSeed: () => 'seed-a' });
+  await s.set('twitch.refreshToken', 'PLAINTEXT-TOKEN-MARKER-1234567890');
+  const bytes = fs.readFileSync(f);
+  assert.equal(bytes.includes(Buffer.from('PLAINTEXT-TOKEN-MARKER')), false, 'the token is readable on disk');
+  const doc = JSON.parse(bytes.toString('utf8'));
+  assert.ok(doc.salt && doc.nonce && doc.tag && doc.data, 'the file is not the expected envelope');
 });
+await okAsync('a new process reloads it with the same machine value', async () => {
+  const f = path.join(storeDir, 'reload.enc');
+  const a = storeMod.createTokenStore({ filePath: f, machineSeed: () => 'seed-a' });
+  await a.set('twitch.refreshToken', 'persisted-token');
+  const b = storeMod.createTokenStore({ filePath: f, machineSeed: () => 'seed-a' });
+  assert.equal(b.condition(), 'loaded');
+  assert.equal(await b.get('twitch.refreshToken'), 'persisted-token');
+});
+await okAsync('a different machine value fails closed, and does not crash', async () => {
+  const f = path.join(storeDir, 'other-machine.enc');
+  const a = storeMod.createTokenStore({ filePath: f, machineSeed: () => 'seed-a' });
+  await a.set('twitch.refreshToken', 'persisted-token');
+  const b = storeMod.createTokenStore({ filePath: f, machineSeed: () => 'seed-b' });
+  assert.equal(b.condition(), 'unreadable');
+  assert.equal(await b.get('twitch.refreshToken'), null);
+  assert.equal(b.hasStoredLink(), false);
+});
+await okAsync('a corrupt file fails closed, and does not crash', async () => {
+  const f = path.join(storeDir, 'corrupt.enc');
+  fs.writeFileSync(f, '{"v":1,"salt":"AAAA","nonce":"AAAA","tag":"AAAA","data":"AAAA"}');
+  const s = storeMod.createTokenStore({ filePath: f, machineSeed: () => 'seed-a' });
+  assert.equal(s.condition(), 'unreadable');
+  assert.equal(await s.get('twitch.refreshToken'), null);
+});
+await okAsync('no stored link means nothing to restore, and no error', async () => {
+  const s = storeMod.createTokenStore({ filePath: path.join(storeDir, 'absent.enc'), machineSeed: () => 'seed-a' });
+  assert.equal(s.condition(), 'empty');
+  assert.equal(s.hasStoredLink(), false);
+});
+fs.rmSync(storeDir, { recursive: true, force: true });
 
 /* ------------------------------------------------------------------ */
 /* 3. the real server                                                  */
@@ -257,15 +292,15 @@ try {
   }
 
   if (started) {
-    await okAsync('/api/state reports version 1.1.0 and not linked', async () => {
+    await okAsync('/api/state reports version 1.2.0 and not linked', async () => {
       const r = await fetch(URL_BASE + '/api/state');
       const b = await r.json();
       assert.equal(b.ok, true);
-      assert.equal(b.app.version, '1.1.0');
+      assert.equal(b.app.version, '1.2.0');
       assert.equal(b.linked, false);
       assert.equal(b.usingShippedApp, true);
       assert.equal(b.pkce, true);
-      assert.equal(b.tokenInMemoryOnly, true);
+      assert.equal(b.tokenInMemoryOnly, false, 'the link persists, encrypted');
       assert.equal(b.watching, false, 'watcher must be OFF by default');
     });
 
@@ -349,9 +384,9 @@ try {
       });
     });
 
-    await okAsync('the level lives at 1.1.0 in package.json too', async () => {
+    await okAsync('the level lives at 1.2.0 in package.json too', async () => {
       const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-      assert.equal(pkg.version, '1.1.0');
+      assert.equal(pkg.version, '1.2.0');
       assert.deepEqual(pkg.dependencies, {}, 'zero dependencies');
     });
 
@@ -363,12 +398,177 @@ try {
           f + ' contains something token-shaped');
       }
     });
+
+  await okAsync('/api/console returns the ring, startup lines included', async () => {
+    const r = await fetch(URL_BASE + '/api/console');
+    const b = await r.json();
+    assert.equal(b.ok, true);
+    assert.equal(b.cap, 500);
+    assert.ok(Array.isArray(b.lines));
+    assert.ok(b.lines.some((l) => /1\.2\.0/.test(l.text)), 'the startup version line is missing');
+    assert.ok(b.lines.some((l) => /listen|localhost/i.test(l.text)), 'the startup listen line is missing');
+    const asText = JSON.stringify(b);
+    assert.equal(/refresh_token=|access_token=|Bearer [A-Za-z0-9]{10,}/.test(asText), false, 'something token-shaped is in the console');
+  });
+
+  await okAsync('/api/console/stream is a real event stream', async () => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4000);
+    try {
+      const res = await fetch(URL_BASE + '/api/console/stream', { signal: ctrl.signal });
+      assert.equal(res.status, 200);
+      assert.ok(/text\/event-stream/.test(res.headers.get('content-type') || ''));
+      assert.ok(/no-store/.test(res.headers.get('cache-control') || ''));
+    } finally {
+      clearTimeout(timer);
+      ctrl.abort();
+    }
+  });
+
+  await okAsync('manifest stands alone and every declared icon loads', async () => {
+    const r = await fetch(URL_BASE + '/manifest.webmanifest');
+    assert.equal(r.status, 200);
+    assert.ok(/manifest\+json|application\/json/.test(r.headers.get('content-type') || ''));
+    const m = await r.json();
+    assert.equal(m.display, 'standalone');
+    assert.equal(m.start_url, '/');
+    assert.ok(Array.isArray(m.icons) && m.icons.length >= 4);
+    assert.ok(m.icons.some((i) => String(i.purpose || '').includes('maskable')), 'no maskable icon');
+    for (const icon of m.icons) {
+      const res = await fetch(URL_BASE + icon.src);
+      assert.equal(res.status, 200, icon.src + ' did not load');
+      assert.ok(/image\/png/.test(res.headers.get('content-type') || ''), icon.src + ' is not a png');
+    }
+  });
+
+  await okAsync('the service worker is served as javascript from the scope root', async () => {
+    const r = await fetch(URL_BASE + '/sw.js');
+    assert.equal(r.status, 200);
+    assert.ok(/javascript/.test(r.headers.get('content-type') || ''));
+    const js = await r.text();
+    assert.ok(/categoryhopper-shell-/.test(js), 'the cache is not versioned');
+    assert.ok(/url\.pathname\.startsWith\('\/api\/'\)/.test(js), 'the worker does not skip the API');
+  });
+
+  await okAsync('the page asks for the manifest and the icon set', async () => {
+    const html = await (await fetch(URL_BASE + '/')).text();
+    assert.ok(/rel="manifest"/.test(html), 'no manifest link');
+    assert.ok(/\/icons\/icon-192\.png/.test(html), 'no icon link');
+    assert.ok(/id="consoleOut"/.test(html), 'no console tab');
+    assert.ok(/id="accent"/.test(html), 'no accent picker');
+    assert.ok(/id="revokeBtn"/.test(html), 'no revoke control');
+  });
+
+  await okAsync('/api/state carries a Steam art address per game', async () => {
+    const b = await (await fetch(URL_BASE + '/api/state')).json();
+    const games = b.games || [];
+    if (!games.length) {
+      console.log('       (no steam library on this machine; art addresses not exercised)');
+      return;
+    }
+    const withArt = games.filter((g) => g.art);
+    assert.ok(withArt.length > 0, 'no game carried an art address');
+    for (const g of withArt.slice(0, 20)) {
+      // Either the portrait the page can compute, or an address the server
+      // already worked out (a hashed header is the common alternative).
+      assert.ok(/steamstatic\.com/.test(g.art), g.art);
+      assert.ok(/\/apps\/\d+\//.test(g.art), g.art);
+      assert.ok(g.artFallback.endsWith('/store_item_assets/steam/apps/' + g.appid + '/header.jpg'), g.artFallback);
+    }
+  });
   }
 } finally {
   try { child.kill(); } catch { /* gone */ }
   await new Promise((r) => setTimeout(r, 400));
   fs.rmSync(testData, { recursive: true, force: true });
 }
+
+/* ------------------------------------------------------------------ */
+/* 3b. console ring, PWA shell, and art addresses                      */
+/* ------------------------------------------------------------------ */
+
+const logMod = await import(pathToFileURL(path.join(ROOT, 'logger.js')).href).then((m) => m.default || m);
+const artMod = await import(pathToFileURL(path.join(ROOT, 'steam-art.js')).href).then((m) => m.default || m);
+
+console.log('\nconsole ring and redaction\n');
+
+ok('the ring keeps only its cap', () => {
+  const ring = logMod.createLogger({ cap: 5 });
+  for (let i = 0; i < 20; i++) ring.log('line ' + i);
+  assert.equal(ring.lines().length, 5);
+  assert.equal(ring.lines()[4].text, 'line 19');
+  assert.equal(ring.total(), 20);
+});
+ok('a bearer token is redacted before it reaches the page', () => {
+  const ring = logMod.createLogger({ cap: 5 });
+  const e = ring.log('calling with Bearer abcdefghijklmnopqrstuvwxyz012345');
+  assert.equal(/abcdefghijklmnopqrstuvwxyz/.test(e.text), false, e.text);
+  assert.ok(/\[redacted\]/.test(e.text), e.text);
+});
+ok('a token-shaped key=value pair is redacted', () => {
+  const ring = logMod.createLogger({ cap: 5 });
+  const e = ring.log('refresh_token=AbCdEf1234567890&access_token=ZzYy998877');
+  assert.equal(/AbCdEf1234567890/.test(e.text), false, e.text);
+  assert.equal(/ZzYy998877/.test(e.text), false, e.text);
+});
+
+console.log('\nsteam art addresses\n');
+
+ok('the address is arithmetic from the appid', () => {
+  const a = artMod.artFor('730');
+  assert.equal(a.portrait, 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/730/library_600x900.jpg');
+  assert.equal(a.header, 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/730/header.jpg');
+});
+ok('a non-numeric appid is not addressable', () => {
+  assert.equal(artMod.artFor('abc').portrait, null);
+  assert.equal(artMod.artFor('../../etc').portrait, null);
+  assert.equal(artMod.artFor(null).portrait, null);
+});
+ok('only a Steam address is accepted back from a lookup', () => {
+  assert.equal(artMod.isSteamArt('https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1/x.jpg'), true);
+  assert.equal(artMod.isSteamArt('https://evil.example/x.jpg'), false);
+  assert.equal(artMod.isSteamArt('javascript:alert(1)'), false);
+  assert.equal(artMod.isSteamArt(null), false);
+});
+await okAsync('the resolver walks portrait, then header, then the hashed address', async () => {
+  const asked = [];
+  const HASHED = 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/42/abc/header.jpg';
+  const stub = (url, init) => {
+    const u = String(url);
+    asked.push(u + ' ' + ((init && init.method) || 'GET'));
+    if (u.includes('appdetails')) {
+      return Promise.resolve({
+        ok: true, status: 200,
+        json: async () => ({ 42: { success: true, data: { header_image: HASHED } } }),
+      });
+    }
+    // The only address that loads is the hashed one: that is the real shape of
+    // a newer Steam title, and the reason this tier exists.
+    return Promise.resolve({ ok: u === HASHED, status: u === HASHED ? 200 : 404 });
+  };
+  const r = artMod.createArtResolver({ fetchImpl: stub, gapMs: 0 });
+  const got = await r.resolve('42');
+  assert.deepEqual(got, { url: HASHED, tier: 'hashed' });
+  assert.ok(asked.some((a) => a.includes('appdetails')), 'Steam store was never asked');
+  // the second ask is remembered, not looked up again
+  const before = asked.length;
+  const again = await r.resolve('42');
+  assert.deepEqual(again, got);
+  assert.equal(asked.length, before, 'an answer was looked up twice');
+});
+await okAsync('an answer naming a non-Steam host is refused', async () => {
+  const stub = (url) => {
+    const u = String(url);
+    if (u.includes('appdetails')) {
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ 42: { success: true, data: { header_image: 'https://evil.example/a.jpg' } } }) });
+    }
+    return Promise.resolve({ ok: false, status: 404 });
+  };
+  const r = artMod.createArtResolver({ fetchImpl: stub, gapMs: 0 });
+  const got = await r.resolve('42');
+  assert.equal(got.url, null);
+  assert.equal(got.tier, 'none');
+});
 
 /* ------------------------------------------------------------------ */
 /* 4. summary                                                          */

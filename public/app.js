@@ -1,11 +1,44 @@
 'use strict';
 /* public/app.js — the page. Plain DOM, no framework, no build step.
  *
- * Everything the browser knows comes from /api/state. There is no token in
- * this file, none in the page, and none in the response: the server holds
+ * Everything the browser knows comes from /api/state. No token is in this
+ * file, none is in the page, and none is in the response: the server holds
  * what it holds and answers with booleans and dates. */
 
 const $ = (id) => document.getElementById(id);
+
+/* ------------------------------------------------------------------ */
+/* accent colour                                                       */
+/* ------------------------------------------------------------------ */
+
+// One property drives the whole app: --accent, plus --on-accent for the text
+// that sits on top of it. The value lives in the html element's data-accent
+// attribute, which styles.css turns into those two properties, so every
+// accent use follows without a single hardcoded colour in this file.
+const ACCENTS = [
+  'hopper-orange', 'signal-teal', 'cold-cyan', 'plasma-magenta',
+  'acid-lime', 'dusk-violet', 'ember-amber', 'burnt-rose',
+];
+const ACCENT_KEY = 'categoryhopper.accent';
+
+function applyAccent(name) {
+  const chosen = ACCENTS.includes(name) ? name : ACCENTS[0];
+  document.documentElement.dataset.accent = chosen;
+  $('accent').value = chosen;
+  try { localStorage.setItem(ACCENT_KEY, chosen); } catch { /* private mode: this session only */ }
+  // The installed app's title bar is themed from the same value.
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta && document.documentElement.dataset.theme === 'dark') {
+    const css = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+    if (css) meta.setAttribute('content', css);
+  }
+  return chosen;
+}
+
+let storedAccent = null;
+try { storedAccent = localStorage.getItem(ACCENT_KEY); } catch { storedAccent = null; }
+applyAccent(storedAccent || ACCENTS[0]);
+$('accent').addEventListener('change', (e) => applyAccent(e.target.value));
 
 /* ------------------------------------------------------------------ */
 /* theme                                                               */
@@ -18,7 +51,27 @@ $('theme').addEventListener('click', () => {
   theme = theme === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = theme;
   $('theme').textContent = theme === 'dark' ? '☀' : '☾';
+  applyAccent(document.documentElement.dataset.accent);
 });
+
+/* ------------------------------------------------------------------ */
+/* tabs                                                                */
+/* ------------------------------------------------------------------ */
+
+function showTab(name) {
+  const wanted = name === 'console' ? 'console' : 'app';
+  for (const b of document.querySelectorAll('.tabs .tab')) {
+    b.setAttribute('aria-selected', b.dataset.tab === wanted ? 'true' : 'false');
+  }
+  $('panel-app').hidden = wanted !== 'app';
+  $('panel-console').hidden = wanted !== 'console';
+  try { localStorage.setItem('categoryhopper.tab', wanted); } catch { /* fine */ }
+  if (wanted === 'console') startConsole();
+}
+
+for (const b of document.querySelectorAll('.tabs .tab')) {
+  b.addEventListener('click', () => showTab(b.dataset.tab));
+}
 
 /* ------------------------------------------------------------------ */
 /* state                                                               */
@@ -36,10 +89,19 @@ async function api(path, opts) {
 }
 
 async function refresh() {
-  const { body } = await api('/api/state');
-  if (!body || !body.ok) return;
-  state = body;
-  paint();
+  try {
+    const { body } = await api('/api/state');
+    if (!body || !body.ok) return false;
+    state = body;
+    document.body.classList.remove('offline');
+    paint();
+    return true;
+  } catch {
+    // The server is not answering. Say it, rather than showing a stale screen
+    // as if it were live.
+    document.body.classList.add('offline');
+    return false;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -51,20 +113,28 @@ function paint() {
 
   $('ver').textContent = state.app.version;
   $('foot').textContent = state.app.name + ' ' + state.app.version
-    + ' — twitch tokens are held in memory only and discarded when this window closes';
+    + ' — refresh token encrypted on this PC, access token in memory only';
 
   // ---- authorize
   const linkBtn = $('linkBtn');
+  const revokeBtn = $('revokeBtn');
   const authLine = $('authLine');
   const authNote = $('authNote');
   if (state.linked) {
-    authLine.innerHTML = 'authorized as <b>' + esc(state.login || 'your channel') + '</b>.';
+    const who = esc(state.login || 'your channel');
+    authLine.innerHTML = (state.link && state.link.restored)
+      ? 'signed in as <b>' + who + '</b> — restored from this PC, no approval needed.'
+      : 'authorized as <b>' + who + '</b>.';
     linkBtn.textContent = 're-authorize';
+    revokeBtn.hidden = false;
     authNote.textContent = state.pkce ? 'public client, pkce, no secret' : '';
     authNote.className = 'note';
   } else {
-    authLine.textContent = 'not authorized yet. nothing can be set on your channel until you are.';
+    authLine.textContent = (state.link && state.link.condition === 'unreadable')
+      ? 'the saved authorization on this PC could not be opened, so there is nothing to restore.'
+      : 'not authorized yet. nothing can be set on your channel until you are.';
     linkBtn.textContent = 'authorize with twitch';
+    revokeBtn.hidden = true;
     authNote.textContent = state.usingShippedApp ? 'public client id, pkce — no key for you to paste' : '';
     authNote.className = 'note';
   }
@@ -104,7 +174,8 @@ function paint() {
       (state.steam && state.steam.libraries ? ' across ' + state.steam.libraries + ' librar' + (state.steam.libraries === 1 ? 'y' : 'ies') : '') + '.'
     : (state.indexError ? 'could not read steam: ' + state.indexError : 'no installed steam games found.'));
 
-  const filter = $('gameFilter').value.trim().toLowerCase();  const list = $('gameList');
+  const filter = $('gameFilter').value.trim().toLowerCase();
+  const list = $('gameList');
   // The page polls every 2 s. Rebuilding the list on every poll would close an
   // open suggestion list under the user's cursor, so the list is only rebuilt
   // when something it shows actually changed.
@@ -119,6 +190,9 @@ function paint() {
       if (filter && !hay.includes(filter)) continue;
       shown++;
       const li = document.createElement('li');
+
+      li.appendChild(artNode(g));
+
       const name = document.createElement('span');
       name.className = 'gname';
       name.innerHTML = esc(g.game) + ' ' + (g.categoryId
@@ -145,6 +219,79 @@ function paint() {
   const err = $('errLine');
   err.textContent = state.lastError || '';
   err.className = state.lastError ? 'note warn' : 'note';
+}
+
+/* ------------------------------------------------------------------ */
+/* game art                                                            */
+/* ------------------------------------------------------------------ */
+
+// One picture per game. The row always holds a tile with the game's initials;
+// the picture is laid over it and fades in only once it has actually decoded.
+// That is what guarantees a broken or pending image never reaches the screen:
+// until there is a picture, the tile is what you see, and it never shifts.
+//
+// loading="lazy" keeps a row 200 entries down from being fetched until it is
+// scrolled near, and the address used is the one the server already worked out
+// (portrait, header, or Steam's content-hashed header — see steam-art.js).
+const artCache = new Map(); // appid -> a URL that loaded
+
+function initials(name) {
+  const clean = String(name || '').replace(/[\u00ae\u2122\u00a9]/g, '');
+  const words = clean.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  if (!words.length) return '??';
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return (words[0][0] + words[1][0]).toUpperCase();
+}
+
+function artNode(g) {
+  const box = document.createElement('span');
+  box.className = 'artwrap';
+
+  const tile = document.createElement('span');
+  tile.className = 'art placeholder';
+  tile.setAttribute('aria-hidden', 'true');
+  tile.textContent = initials(g.game);
+  box.appendChild(tile);
+
+  const known = artCache.get(g.appid);
+  const src = known || g.art;
+  if (!src) return box;
+
+  const img = document.createElement('img');
+  img.className = 'art';
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.referrerPolicy = 'no-referrer';
+  img.alt = g.game || '';
+  img.addEventListener('load', () => {
+    if (img.naturalWidth < 2) return; // a soft-deleted asset answers with nothing
+    artCache.set(g.appid, img.src);
+    img.classList.add('loaded');
+    tile.setAttribute('aria-hidden', 'false');
+  });
+  img.addEventListener('error', () => {
+    // The server's address did not load. Ask once whether it knows another
+    // (a brand-new game, or art added since the cache was written), then stop
+    // and leave the tile showing.
+    if (img.dataset.asked) return;
+    img.dataset.asked = '1';
+    refreshArt(g, img);
+  });
+  img.src = src;
+  box.appendChild(img);
+  return box;
+}
+
+/** One request, only for a row on screen whose picture did not load. */
+function refreshArt(g, img) {
+  fetch('/api/art/' + encodeURIComponent(g.appid), { cache: 'no-store' })
+    .then((r) => r.json())
+    .then((b) => {
+      const url = b && b.ok ? b.url : null;
+      if (!url || url === img.src) return;
+      img.src = url; // the load/error handlers above take it from here
+    })
+    .catch(() => { /* no server, no network: the tile stands */ });
 }
 
 function categoryLabel(last) {
@@ -212,6 +359,42 @@ $('linkBtn').addEventListener('click', async () => {
   }
 });
 
+// revoke: says exactly what it does before it does it, because half of it
+// happens on Twitch's side and cannot be undone from here.
+$('revokeBtn').addEventListener('click', async () => {
+  const sure = confirm(
+    'Revoke authorization?\n\n'
+    + 'This deletes the saved token on this PC and asks Twitch to kill the grant, '
+    + 'so the app is signed out until you authorize again.'
+  );
+  if (!sure) return;
+  const btn = $('revokeBtn');
+  btn.disabled = true;
+  $('authNote').textContent = 'revoking…';
+  $('authNote').className = 'note';
+  try {
+    const { body } = await api('/api/revoke', { method: 'POST' });
+    if (!body || !body.ok) {
+      $('authNote').textContent = (body && body.error) || 'revoke failed';
+      $('authNote').className = 'note warn';
+      return;
+    }
+    if (body.remote === 'ok') {
+      $('authNote').textContent = 'revoked here and at Twitch.';
+      $('authNote').className = 'note';
+    } else {
+      // Honest: the local half is done, the Twitch half may not be.
+      $('authNote').textContent = 'cleared on this PC, but Twitch did not confirm the revoke ('
+        + (body.remote === 'unreachable' ? 'no connection' : String(body.remote))
+        + '). Remove the app in Twitch settings if you want it gone there.';
+      $('authNote').className = 'note warn';
+    }
+    await refresh();
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 let linkPoll = null;
 function startLinkPoll() {
   stopLinkPoll();
@@ -226,6 +409,7 @@ function startLinkPoll() {
       paint();
       $('authNote').textContent = 'authorized.';
       $('authNote').className = 'note';
+      $('authStorage').textContent = 'saved on this PC, encrypted — the next launch stays signed in.';
     }
   }, 1500);
 }
@@ -465,8 +649,124 @@ function err(msg) {
 }
 
 /* ------------------------------------------------------------------ */
+/* console tab                                                         */
+/* ------------------------------------------------------------------ */
+
+// The server prints nothing to a terminal window; this is where its output
+// lives. A snapshot on open, then a stream of new lines. The buffer is the
+// server's own ring (500 lines), and this page trims to the same bound, so a
+// long session cannot grow without limit on either end.
+const CONSOLE_CAP = 500;
+let consoleStarted = false;
+let consoleSource = null;
+
+function consoleLine(entry) {
+  const out = $('consoleOut');
+  const empty = out.querySelector('.empty');
+  if (empty) empty.remove();
+  const atBottom = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+  const row = document.createElement('span');
+  row.className = 'ln' + (entry.level === 'warn' || entry.level === 'error' ? ' lv-' + entry.level : '');
+  const ts = new Date(Number(entry.at) || Date.now()).toLocaleTimeString();
+  row.innerHTML = '<span class="ts">' + esc(ts) + '</span>  ' + esc(entry.text || '');
+  out.appendChild(row);
+  while (out.children.length > CONSOLE_CAP) out.removeChild(out.firstChild);
+  if (atBottom) out.scrollTop = out.scrollHeight;
+}
+
+function consoleEmpty(text) {
+  const out = $('consoleOut');
+  out.innerHTML = '';
+  const span = document.createElement('span');
+  span.className = 'empty';
+  span.textContent = text;
+  out.appendChild(span);
+}
+
+async function startConsole() {
+  if (consoleStarted) return;
+  consoleStarted = true;
+  try {
+    const { body } = await api('/api/console');
+    if (body && body.ok) {
+      $('consoleOut').innerHTML = '';
+      for (const l of body.lines) consoleLine(l);
+      if (!body.lines.length) consoleEmpty('no output yet.');
+      $('conState').textContent = 'showing the last ' + body.lines.length
+        + ' line' + (body.lines.length === 1 ? '' : 's') + ' of ' + body.cap + ' kept'
+        + (body.dropped ? ' (' + body.dropped + ' older dropped)' : '') + '.';
+      $('consoleOut').scrollTop = $('consoleOut').scrollHeight;
+    } else {
+      consoleEmpty('the server did not answer; start.bat may not be running.');
+    }
+  } catch {
+    consoleEmpty('the server is not answering. start.bat on the PC that runs it, then try again.');
+    $('conState').textContent = 'offline';
+    consoleStarted = false;
+    return;
+  }
+  if (consoleSource) consoleSource.close();
+  consoleSource = new EventSource('/api/console/stream');
+  consoleSource.onmessage = (ev) => {
+    try { consoleLine(JSON.parse(ev.data)); } catch { /* one unreadable line is not fatal */ }
+  };
+  consoleSource.onerror = () => {
+    // EventSource reconnects by itself; the note tells the user why it paused.
+    $('conState').textContent = 'stream paused — retrying…';
+  };
+}
+
+$('conClear').addEventListener('click', () => {
+  consoleEmpty('cleared here. the server keeps its own copy; open another tab and it is back.');
+  $('conState').textContent = 'cleared';
+});
+
+$('conPing').addEventListener('click', async () => {
+  // Proves the stream is live without touching anything that matters.
+  await api('/api/state');
+  $('conState').textContent = 'asked the server for a fresh state; any answer appears here.';
+});
+
+/* ------------------------------------------------------------------ */
+/* service worker + install                                            */
+/* ------------------------------------------------------------------ */
+
+// The service worker is what lets the app open as its own window from the
+// installed shortcut, with the shell available when the server is briefly
+// restarting. It is registered only over http on localhost, which is exactly
+// where this app runs.
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+      /* no worker: the app still works, it just opens as a normal tab */
+    });
+  });
+}
+
+let deferredInstall = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstall = e;
+  $('installBtn').hidden = false;
+});
+window.addEventListener('appinstalled', () => {
+  deferredInstall = null;
+  $('installBtn').hidden = true;
+});
+$('installBtn').addEventListener('click', async () => {
+  if (!deferredInstall) return;
+  deferredInstall.prompt();
+  try { await deferredInstall.userChoice; } catch { /* dismissed */ }
+  deferredInstall = null;
+  $('installBtn').hidden = true;
+});
+if (matchMedia('(display-mode: standalone)').matches) $('installBtn').hidden = true;
+
+/* ------------------------------------------------------------------ */
 /* go                                                                  */
 /* ------------------------------------------------------------------ */
+
+const startTab = (() => { try { return localStorage.getItem('categoryhopper.tab'); } catch { return null; } })();showTab(startTab === 'console' ? 'console' : 'app');
 
 refresh();
 // The page polls so the "last set" line stays true while a game starts or

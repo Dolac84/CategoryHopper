@@ -32,7 +32,9 @@ const http = require('node:http');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
-const { createMemoryStore } = require('./memory-store');
+const { createLogger } = require('./logger');
+const { createTokenStore } = require('./token-store');
+const steamArt = require('./steam-art');
 const { createTwitchAuth, SHIPPED_CLIENT_ID, DEFAULT_REDIRECT_URI } = require('./twitch-auth');
 const { createTwitchHelix } = require('./twitch-helix');
 const categoryMap = require('./twitch-category-map');
@@ -42,26 +44,41 @@ const nameMatch = require('./name-match');
 const resolvePlan = require('./resolve-plan');
 
 const APP_NAME = 'CategoryHopper';
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 
 // The registered redirect lives on this port and no other. Twitch's console
 // matches it byte for byte, and the shipped client ID is registered against
 // http://localhost:4780/api/twitch/callback — so the port is not a preference.
-const PORT = 4780;
+const PORT = Number(process.env.CATEGORYHOPPER_PORT || 4780);
 const REDIRECT_URI = DEFAULT_REDIRECT_URI;
 
 const ROOT = __dirname;
 const DATA_DIR = process.env.TCS_DATA_DIR || path.join(ROOT, 'data');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const MAP_FILE = path.join(DATA_DIR, 'category-map.json');
+const LINK_FILE = process.env.CATEGORYHOPPER_LINK_FILE || path.join(DATA_DIR, 'twitch-link.enc');
+const LOG_FILE = path.join(DATA_DIR, 'server.log');
+const ART_CACHE = path.join(DATA_DIR, 'art-cache.json');
+
+// Art: two addresses are arithmetic, and the third (Steam's content-hashed
+// header, the only one newer titles have) is asked of Steam once per game and
+// remembered in this cache. The app rebuilds that file by itself.
+const artResolver = steamArt.createArtResolver({ cachePath: ART_CACHE });
+
+// The server has no console window of its own, so everything console.* would
+// have printed is captured here and shown in the page's console tab.
+const logger = createLogger({ logPath: LOG_FILE, cap: 500 }).install();
+logger.log('[boot] starting, pid ' + process.pid);
 
 /* ------------------------------------------------------------------ */
 /* State                                                               */
 /* ------------------------------------------------------------------ */
 
 const state = {
-  // The one thing that must never be persisted. memory-store.js holds it.
+  // The encrypted link (token-store.js). The access token still only ever
+  // lives inside twitch-auth.js, in memory.
   auth: null,
+  linkStore: null,
   helix: null,
   watcher: null,
   broadcasterId: null,
@@ -74,8 +91,12 @@ const state = {
   sends: 0,
   lastError: null,
   started: false,
+  restoredFromDisk: false,
   settings: { defaultCategory: 'gamesDemos', watchOn: false },
   resolvedFallbacks: {},
+  // appids whose picture address this server has already worked out (any tier),
+  // including the content-hashed ones the page cannot compute for itself.
+  artReady: new Set(),
 };
 
 /* ------------------------------------------------------------------ */
@@ -590,18 +611,73 @@ async function startCore() {
   await fs.mkdir(DATA_DIR, { recursive: true });
   state.map = await categoryMap.load(MAP_FILE);
 
-  // THE CLIENT. No secret, no store on disk: twitch-auth.js is given the
-  // in-memory store and finds SHIPPED_CLIENT_ID, so it links by PKCE.
-  state.auth = createTwitchAuth({ store: createMemoryStore(), redirectUri: REDIRECT_URI });
+  // THE CLIENT. Still PKCE against the shipped public client id: there is no
+  // secret, here or anywhere. What changed in 1.2.0 is where the refresh token
+  // lives — an encrypted file on this PC, so a restart does not need a click.
+  state.linkStore = createTokenStore({ filePath: LINK_FILE, logger });
+  state.auth = createTwitchAuth({ store: state.linkStore, redirectUri: REDIRECT_URI });
   state.helix = createTwitchHelix({ auth: state.auth });
 
   state.started = true;
 
+  if (state.linkStore.condition() === 'unreadable') {
+    logger.warn('[link] the saved link on this PC could not be opened; authorize again to sign back in');
+  }
+
+  // Restore the session before anything else looks at it: a stored refresh
+  // token is exchanged for a fresh access token, which stays in memory.
+  await restoreSession();
   // The remembered "on" is honoured here — the toggle comes back the way the
   // user left it. A fresh install has no settings file at all, so it is off.
   // Nothing is armed yet: arming needs a link, and a link needs the user.
   if (state.settings.watchOn) {
     console.log('[watcher] the toggle was on last time; it arms again once Twitch is authorized');
+  }
+}
+
+/**
+ * Turn a stored refresh token into a live session, with no browser involved.
+ *
+ * Failure is expected and harmless: a revoked grant, an expired token, or a
+ * file from another machine all land here. The answer is the Authorize button,
+ * not an exception, so the failure is recorded as a line and nothing else.
+ */
+async function restoreSession() {
+  if (!state.linkStore || !state.linkStore.hasStoredLink()) {
+    logger.log('[link] no saved authorization on this PC; the authorize button starts one');
+    return false;
+  }
+  try {
+    const status = await state.auth.getStatus();
+    if (!status.linked) {
+      logger.log('[link] the saved link is not usable; authorize again');
+      return false;
+    }
+    await state.auth.refreshAccessToken();
+    // The login name is stored with the token so the page can name the account
+    // without a Helix call; ask only when it is missing.
+    if (!status.login) {
+      try {
+        const user = await state.helix.getUser();
+        await state.auth.updateLink({ login: user.login, userId: user.id });
+        state.broadcasterId = user.id;
+      } catch { /* the name is cosmetic; the session still stands */ }
+    }
+    logger.log('[link] signed in again from the saved authorization'
+      + (status.login ? ' as ' + status.login : '')
+      + ' (no browser round-trip)');
+    state.restoredFromDisk = true;
+    resolveFallbacks().catch(() => {});
+    resolveCategories(false).catch(() => {});
+    if (state.settings.watchOn) {
+      try { await setWatching(true, { refresh: false }); } catch { /* stays off on screen */ }
+    }
+    return true;
+  } catch (err) {
+    // Include the reason, scrubbed: it is the difference between "expired" and
+    // "the file was tampered with", and neither is a crash.
+    logger.warn('[link] the saved authorization could not be renewed (' + errText(err) + '); authorize again');
+    return false;
   }
 }
 
@@ -612,6 +688,34 @@ async function startCore() {
  * which is far too long to hold the page hostage: the window opens first, the
  * page says "reading steam", and the list fills in when the scan lands.
  */
+/**
+ * Work out every game's picture in the background, once per install.
+ *
+ * The page can load the two computable addresses by itself; only the third
+ * needs the server, and asking Steam's store once per game is far cheaper done
+ * in one quiet pass here than one request per row as each comes into view.
+ * Whatever is already in data\art-cache.json is skipped, so after the first
+ * run this costs nothing.
+ */
+async function warmArt() {
+  const appids = state.index.entries.filter((e) => e && e.source === 'auto' && e.appid).map((e) => String(e.appid));
+  if (!appids.length) return;
+  try {
+    const before = artResolver.size();
+    const res = await artResolver.warm(appids, {
+      concurrency: 4,
+      onOne: (id) => { state.artReady.add(String(id)); },
+    });
+    if (res.asked) {
+      console.log('[art] worked out ' + res.asked + ' picture address(es) for ' + appids.length + ' games'
+        + (before ? ' (' + before + ' were already known)' : ''));
+    }
+  } catch (err) {
+    // Art is decoration: a failed lookup must never keep the list from working.
+    console.log('[art] picture lookup stopped early: ' + errText(err));
+  }
+}
+
 async function startIndexScan() {
   state.scanning = true;
   await buildIndex();
@@ -619,6 +723,10 @@ async function startIndexScan() {
   const autoCount = state.index.entries.filter((e) => e && e.source === 'auto').length;
   const root = state.index.stats && state.index.stats.autoStats ? state.index.stats.autoStats.steamRoot : null;
   console.log(`[steam] ${autoCount} installed game(s) indexed from ${root || '(steam not found)'}`);
+
+  // Pictures are decoration and are resolved after the list can be used, so a
+  // slow Steam CDN never holds the page up.
+  warmArt().catch(() => {});
 
   // A remembered "on" can only be honoured now: arming reads the index, and it
   // reconciles the channel, which needs a link. No link at boot means the
@@ -659,6 +767,120 @@ async function handle(req, res) {
     if (p === '/styles.css' && req.method === 'GET') {
       const css = await fs.readFile(path.join(ROOT, 'public', 'styles.css'), 'utf8');
       return text(res, 200, css, 'text/css');
+    }
+    if (p === '/sw.js' && req.method === 'GET') {
+      const js = await fs.readFile(path.join(ROOT, 'public', 'sw.js'), 'utf8');
+      // A service worker must be served from the scope it controls, with a
+      // JavaScript type, or the browser refuses to register it.
+      return text(res, 200, js, 'application/javascript');
+    }
+    if (p === '/manifest.webmanifest' && req.method === 'GET') {
+      const mf = await fs.readFile(path.join(ROOT, 'public', 'manifest.webmanifest'), 'utf8');
+      return text(res, 200, mf, 'application/manifest+json');
+    }
+    if (p === '/offline.html' && req.method === 'GET') {
+      const html = await fs.readFile(path.join(ROOT, 'public', 'offline.html'), 'utf8');
+      return text(res, 200, html);
+    }
+    if (p.startsWith('/icons/') && req.method === 'GET' && /^\/icons\/[\w.-]+\.png$/.test(p)) {
+      // Only the icons the app ships, by exact name: no path traversal, no
+      // arbitrary file reads dressed up as a picture request.
+      const f = path.join(ROOT, 'public', 'icons', path.basename(p));
+      try {
+        const img = await fs.readFile(f);
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Cache-Control': 'public, max-age=86400',
+          'Content-Length': img.length,
+        });
+        return res.end(img);
+      } catch {
+        return json(res, 404, { ok: false, error: 'no such icon' });
+      }
+    }
+
+    /* ---- art: decide one game's picture, whole chain, once ---------- */
+    if (p.startsWith('/api/art/') && req.method === 'GET') {
+      // The page asks only for a game it is showing whose plain address failed,
+      // so this is never a burst of 254 requests. The answer is remembered, in
+      // memory and in data\art-cache.json, so it is asked once ever.
+      const appid = steamArt.cleanAppid(p.slice('/api/art/'.length));
+      if (!appid) return json(res, 400, { ok: false, error: 'no appid' });
+      const found = await artResolver.resolve(appid);
+      if (!found || !found.url) return json(res, 200, { ok: true, url: null, tier: 'none', appid });
+      // Only Steam's own host is allowed back: an answer naming anywhere else
+      // would turn this into an open image proxy.
+      if (!steamArt.isSteamArt(found.url)) {
+        return json(res, 200, { ok: true, url: null, tier: 'none', appid });
+      }
+      return json(res, 200, { ok: true, url: found.url, tier: found.tier, appid });
+    }
+
+    /* ---- console: the server's own output, for the page's tab ---- */
+    if (p === '/api/console' && req.method === 'GET') {
+      // A snapshot first, so an opening tab is never blank...
+      const lines = logger.lines();
+      return json(res, 200, {
+        ok: true,
+        cap: logger.cap,
+        dropped: Math.max(0, logger.total() - lines.length),
+        lines: lines.map((l) => ({ n: l.n, at: l.at, level: l.level, text: l.text })),
+      });
+    }
+    if (p === '/api/console/stream' && req.method === 'GET') {
+      // ...then everything new as it happens. Server-sent events: one HTTP
+      // response, no dependency, and the browser reconnects on its own.
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-store',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      const send = (entry) => {
+        try {
+          res.write('data: ' + JSON.stringify({ n: entry.n, at: entry.at, level: entry.level, text: entry.text }) + '\n\n');
+        } catch { /* the page went away; the unsubscribe below runs */ }
+      };
+      // A comment keeps the connection alive through a quiet stretch.
+      const beat = setInterval(() => { try { res.write(': ping\n\n'); } catch { /* closed */ } }, 25000);
+      if (beat.unref) beat.unref();
+      const stop = logger.subscribe(send);
+      const close = () => {
+        clearInterval(beat);
+        stop();
+        try { res.end(); } catch { /* already closed */ }
+      };
+      req.on('close', close);
+      req.on('error', close);
+      res.write(': connected\n\n');
+      return;
+    }
+
+    /* ---- sign out: kill the grant at Twitch, then here ---- */
+    if (p === '/api/revoke' && req.method === 'POST') {
+      const result = await state.auth.revoke();
+      // Whatever Twitch answered, the local half is done: no stored token is
+      // left, and the next launch asks again. The page reports the remote
+      // outcome honestly rather than claiming a revoke that did not happen.
+      if (state.linkStore && state.linkStore.hasStoredLink()) {
+        await state.linkStore.clearAll();
+      }
+      if (state.settings.watchOn) {
+        state.settings.watchOn = false;
+        await saveSettings();
+      }
+      if (state.watcher) { state.watcher.stop(); state.watcher = null; }
+      state.broadcasterId = null;
+      console.log('[link] authorization revoked locally'
+        + (result.remote === 'ok' ? ' and at Twitch'
+          : ' (Twitch said: ' + result.remote + ', so the grant may still exist there)'));
+      return json(res, 200, {
+        ok: true,
+        revoked: result.revoked,
+        remote: result.remote,
+        remoteStatus: result.remoteStatus,
+        stored: result.stored,
+      });
     }
 
     /* ---- auth -------------------------------------------------- */
@@ -728,9 +950,19 @@ async function handle(req, res) {
           ? { steamRoot: state.index.stats.autoStats.steamRoot, libraries: state.index.stats.autoStats.libraries }
           : null,
         indexError: state.indexError,
-        // The token story, said in the app's own words, is in the page. This
-        // boolean is the only thing the server confirms about it.
-        tokenInMemoryOnly: true,
+        // How the link survives a restart, and what the page may say about it.
+        // Booleans and a state word: no token, no key, no fingerprint of one.
+        link: {
+          stored: Boolean(state.linkStore && state.linkStore.hasStoredLink()),
+          condition: state.linkStore ? state.linkStore.condition() : 'empty',
+          // A saved link is restored before the page is served, so `linked`
+          // above already reflects it. This says whether that happened without
+          // a click, which is what "signed in as …" describes.
+          restored: Boolean(state.restoredFromDisk),
+          accountName: status.login || null,
+        },
+        tokenInMemoryOnly: false,
+        tokenStorage: 'encrypted refresh token on this PC; access token in memory',
       });
     }
 
@@ -888,10 +1120,20 @@ function summarizeGames() {
     seen.add(key);
     const known = state.map.entries[key];
     const categoryId = row.categoryId || (known && known.via !== 'none' ? known.categoryId : null) || null;
+    // Steam's CDN is keyless: most addresses are arithmetic from the appid, so
+    // no art is stored or maintained here. What the server has already worked
+    // out for this game (including the content-hashed header, which cannot be
+    // computed) is used first; otherwise the plain portrait is tried and the
+    // page asks the server only if that fails on screen.
+    const artKnown = artResolver.peek(key);
+    const plain = steamArt.artFor(key);
     out.push({
       appid: key,
       game: String(row.name || row.exe || key),
       exe: row.exe || null,
+      art: artKnown && artKnown.url ? artKnown.url : plain.portrait,
+      artTier: artKnown ? artKnown.tier : null,
+      artFallback: plain.header,
       categoryId: categoryId ? String(categoryId) : null,
       categoryName: categoryId && known && known.name ? String(known.name) : null,
       // A recorded negative: Twitch was asked and had no such category. The
@@ -959,15 +1201,17 @@ function listenOn(server, host) {
     }
   }
   if (!bound.length) {
-    console.error('Could not listen on ' + LOOPBACK_HOSTS.join(' or ') + ' port ' + PORT + '.');
-    console.error('Another program is probably using it. Close that, then start this again.');
+    // Cannot listen at all: this is the one case that also goes to the real
+    // stderr, so a hand-run in a terminal says why instead of exiting silently.
+    logger.fatal('Could not listen on ' + LOOPBACK_HOSTS.join(' or ') + ' port ' + PORT + '.');
+    logger.fatal('Another program is probably using it (port ' + PORT + '), so close that and start again.');
     process.exit(1);
   }
 
   console.log('');
   console.log('  ' + APP_NAME + ' ' + VERSION);
   console.log('  http://localhost:' + PORT + '  (loopback only: ' + bound.join(', ') + ')');
-  console.log('  Twitch tokens live in memory only and are discarded when this window closes.');
+  console.log('  Twitch tokens: the refresh token is kept encrypted on this PC; the access token is memory only.');
   console.log('');
 
   // The scan starts after the page can be served, so the window is never blank.
