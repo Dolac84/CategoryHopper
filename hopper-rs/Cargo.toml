@@ -1,0 +1,46 @@
+[package]
+name = "categoryhopper"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "CategoryHopper: sets a Twitch channel's category to the Steam game that is running."
+
+# ---------------------------------------------------------------------------
+# Release shaping. The whole point of this rewrite is a small single .exe, so
+# every size knob is on: opt-level "z", fat LTO, one codegen unit, symbols
+# stripped, and panic=abort (a panic in this app means the process is done).
+# ---------------------------------------------------------------------------
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[dependencies]
+# The loopback HTTP server. Blocking, one thread per connection; it is a
+# one-page app on 127.0.0.1, not a web farm. Streaming a response body from a
+# Read source is what makes the console tab's SSE stream possible with no
+# async runtime (and no tokio, which alone would be megabytes).
+tiny_http = { version = "0.12", default-features = false }
+
+# JSON on the wire (Twitch Helix, our own /api/*, settings, the learned map).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# HTTPS client for Twitch + Steam. Uses Windows' own SChannel through
+# native-tls, so no ring/aws-lc assembly blob and no OpenSSL is compiled in.
+#
+# The `tls` feature is required as well as `native-tls`: with default-features
+# off, `native-tls` only enables the backend crate, and `tls` is what wires it
+# into the agent. Without both, every https:// call fails with
+# "Unknown Scheme: cannot make HTTPS request because no TLS backend is configured".
+ureq = { version = "2", default-features = false, features = ["native-tls", "tls", "json"] }
+
+# Refresh token at rest: AES-256-GCM, key derived with scrypt over the same
+# machine value + per-install salt 1.2.0 uses, so the file format is identical.
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "getrandom"] }
+scrypt = { version = "0.11", default-features = false }
+
+# Cryptographically random salt / nonce / PKCE verifier.
+getrandom = "0.2"
