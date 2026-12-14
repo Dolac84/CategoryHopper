@@ -3,9 +3,19 @@
 Sets your Twitch category to whatever Steam game you are playing. That is the
 whole app: no roulette, no library browser, no stats.
 
-Version 1.2.0. This is a local web app that installs like an app: run it, then
+Version 2.0.0. This is a local web app that installs like an app: run it, then
 use **install app** in its own window and it opens as a window from then on,
 not a browser tab.
+
+New in 2.0.0 — the app is a single exe:
+
+- **`CategoryHopper.exe`** is the entry point. It carries its own Node runtime
+  and the app inside it, so **Node.js no longer has to be installed** and there
+  is nothing to keep on PATH. Double-click it; it unpacks once, starts the
+  server and opens the window.
+- Nothing else changed. Same port (4780), same page, same API, same `data\`
+  folder, same learned category map, same encrypted link. An upgrade in place
+  picks up where 1.2.0 left off.
 
 New in 1.2.0:
 
@@ -25,30 +35,34 @@ refresh, no snapshot to download, and no key to keep alive.
 
 ## how to run it
 
-Node 20 or newer. No install step, no dependencies, nothing to build.
+Nothing to install first. Double-click **`CategoryHopper.exe`**.
 
-Double-click **`start.bat`**. It starts the server with no window at all, then
-opens the app as its own Edge window (`--app=`, not a tab).
+It unpacks its own runtime once (a few seconds the first time, ~2 s after
+that), starts the server with no window, then opens the app as its own Edge
+window (`--app=`, not a tab). A second double-click just opens the window
+again. `start.bat` is kept only so a shortcut pointing at it still works.
 
-Or from a terminal, in this folder:
+From a terminal, in this folder:
 
 ```
-node server.js
+CategoryHopper.exe --no-open
 ```
 
-then open <http://localhost:4780> yourself. Run from a terminal it does print to
+then open <http://localhost:4780> yourself. Run with `--no-open` it prints to
 that terminal, which is the point: the silence is for the double-click path.
 
-**The server is silent.** Started from `start.bat` it writes nothing to a console
+**The server is silent.** Started from the exe it writes nothing to a console
 window. Everything it would have printed goes to the app's **console** tab and to
 `data/server.log` (capped, rotated). If it fails before the app can be reached,
-`start.bat` shows the tail of `data/server.log` and waits, so a startup failure
-is still visible. `CATEGORYHOPPER_ECHO=1` in the environment puts it back on
-stdout for a debugging run.
+the exe shows a message box naming `data\server-console.log` and
+`data\launcher.log`, so a startup failure is still visible.
+`CATEGORYHOPPER_ECHO=1` in the environment puts it back on stdout for a
+debugging run.
 
 Close the app window to stop it (or Ctrl-C the server, in the terminal path).
 Closing the browser window alone leaves the server running; that is deliberate,
-because the PWA window reopens against it.
+because the PWA window reopens against it. The exe stays alive as its parent: if
+you end `CategoryHopper.exe` in Task Manager, the server it started ends too.
 
 ### installing it as an app
 
@@ -58,8 +72,8 @@ it creates: it opens as its own window, no address bar. If the server is not
 running, the installed window says **server not running** and how to start it
 rather than hanging on a blank page.
 
-`start.bat` is unchanged in what it does — it still starts the server. The PWA
-is only the window in front of it.
+`CategoryHopper.exe` is what starts the server. The PWA is only the window in
+front of it.
 
 
 ---
@@ -353,7 +367,7 @@ before anything reaches your channel. Nothing was changed.
 from the list. If Twitch has nothing for it at all, type the category name.
 
 **The app says "server not running"** — the installed window is open but
-`start.bat` is not. Start it, then reload the window.
+`CategoryHopper.exe` is not. Start it, then reload the window.
 
 **"the saved authorization on this PC could not be opened"** — the stored link
 could not be decrypted (another machine, an edited file, an old version). Click
