@@ -9,6 +9,9 @@ taskbar icon and the 512 px PWA icon cannot drift apart. Outputs:
   assets/CategoryHopper-preview.png   contact sheet at small sizes
   hopper-rs/icon-256.rgba             raw RGBA for the native window icon
   public/icons/...                    favicon, manifest and PWA icons
+  public/icons/mark-white.png         the same rabbit + mark in white on a
+                                      transparent background, for the header
+                                      (the title bar colour shows behind it)
 
 Run from the repo root:  python tools/make-icon.py
 """
@@ -37,15 +40,22 @@ def limb(draw, start, end, width, fill=WHITE):
         draw.ellipse((x - r, y - r, x + r, y + r), fill=fill)
 
 
-def draw_mark(size, rounded=True, inset=0.0):
-    """Draw the purple tile and the white rabbit + glitch mark at 1024 px."""
+def draw_mark(size, rounded=True, inset=0.0, tile=True):
+    """Draw the white rabbit + glitch mark at 1024 px.
+
+    tile=True draws the purple tile behind the mark, as the app icon has it.
+    tile=False leaves the background transparent and cuts the accents (inner
+    ear, eye, the Twitch mark's eye slots) out to nothing, so the header logo
+    is pure white over whatever colour the title bar has."""
     img = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
 
-    if rounded:
-        d.rounded_rectangle((24, 24, SIZE - 24, SIZE - 24), radius=205, fill=TWITCH_PURPLE)
-    else:
-        d.rectangle((0, 0, SIZE, SIZE), fill=TWITCH_PURPLE)
+    if tile:
+        if rounded:
+            d.rounded_rectangle((24, 24, SIZE - 24, SIZE - 24), radius=205, fill=TWITCH_PURPLE)
+        else:
+            d.rectangle((0, 0, SIZE, SIZE), fill=TWITCH_PURPLE)
+    accent = TWITCH_PURPLE if tile else (0, 0, 0, 0)
 
     # The whole mark is drawn in a 1024 square; a maskable icon scales it into
     # the central safe zone, keeping the same artwork.
@@ -72,8 +82,8 @@ def draw_mark(size, rounded=True, inset=0.0):
     limb(d, (626, 384), (493, 180), 62)
     limb(d, (674, 374), (585, 148), 60)
     # inner-ear accents, visible at 48 px and up
-    limb(d, (616, 356), (505, 197), 19, TWITCH_PURPLE)
-    limb(d, (660, 350), (592, 173), 18, TWITCH_PURPLE)
+    limb(d, (616, 356), (505, 197), 19, accent)
+    limb(d, (660, 350), (592, 173), 18, accent)
     # front legs, stretched forward
     limb(d, (638, 548), (860, 622), 48)
     limb(d, (626, 584), (806, 706), 44)
@@ -81,7 +91,7 @@ def draw_mark(size, rounded=True, inset=0.0):
     limb(d, (390, 634), (182, 716), 55)
     limb(d, (408, 676), (258, 792), 48)
     # eye
-    ellipse(d, (686, 394, 714, 422), DEEP_PURPLE)
+    ellipse(d, (686, 394, 714, 422), DEEP_PURPLE if tile else accent)
 
     # ---- Twitch glitch mark, upper right --------------------------------
     # A filled speech-bubble silhouette with the two eye slots cut back to
@@ -91,8 +101,8 @@ def draw_mark(size, rounded=True, inset=0.0):
         (858, 328), (858, 366), (816, 328), (742, 328), (716, 300),
         (716, 154),
     ], fill=WHITE)
-    d.rounded_rectangle((786, 180, 810, 276), radius=10, fill=TWITCH_PURPLE)
-    d.rounded_rectangle((858, 180, 882, 276), radius=10, fill=TWITCH_PURPLE)
+    d.rounded_rectangle((786, 180, 810, 276), radius=10, fill=accent)
+    d.rounded_rectangle((858, 180, 882, 276), radius=10, fill=accent)
 
     return img
 
@@ -124,6 +134,11 @@ def main():
     png(maskable, 512, icons / "maskable-512.png")
     png(maskable, 192, icons / "maskable-192.png")
     shutil.copyfile(ico_path, icons / "icon.ico")
+
+    # Header logo: same rabbit and mark in white, no tile and no colour behind
+    # it. 256 px is plenty for a 32 px header image at 4x pixel density.
+    plain = draw_mark(SIZE, rounded=False, tile=False)
+    png(plain, 256, icons / "mark-white.png")
 
     # Contact sheet: 256 at full size, then the small sizes at actual size and
     # next to a 4x nearest-neighbour enlargement so each pixel is visible.

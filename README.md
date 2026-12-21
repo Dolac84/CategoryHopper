@@ -3,8 +3,27 @@
 Sets your Twitch category to whatever Steam game you are playing. That is the
 whole app: no roulette, no library browser, no stats.
 
-Version 2.1.1. One exe carries the app and its Node runtime, and owns a real
+Version 2.2.0. One exe carries the app and its Node runtime, and owns a real
 window with no browser toolbar.
+
+New in 2.2.0:
+
+- **Twitch Violet and Carcosan Blood.** The "dusk violet" accent is now
+  **Twitch Violet** in Twitch's own purple, `#9146FF` (the same purple the
+  icon uses), with white text on the header like Twitch's own; "ember amber"
+  is renamed **Carcosan Blood** and keeps its colour. A saved old setting
+  still works: the old name is read as the new one and saved back under it.
+- **the window remembers its size.** The first launch opens at 1120x860, the
+  size the 2.1.1 window opened at. Closing the window saves its size to
+  `data\window.json`, and the next launch opens at that; the window stays
+  freely resizable (minimum 720x520).
+- **the white header logo.** The rabbit and Twitch mark from the app icon,
+  in white with no purple tile, so the header colour runs behind it.
+- **17 clicks on the bunny.** A hidden one: click the logo 17 times and every
+  coloured part of the interface slowly cycles through an RGB rainbow with a
+  neon glow; 17 more clicks turn it off. The count and the state are not
+  saved -- a reload starts clean. With `prefers-reduced-motion` the rainbow
+  still comes on but holds one colour instead of cycling.
 
 New in 2.1.1:
 
@@ -299,12 +318,15 @@ are refused outright, because a wrong category is broadcast, not just ugly.
 ## accent colours
 
 The dropdown in the header offers eight: hopper orange (the default), signal
-teal, cold cyan, plasma magenta, acid lime, dusk violet, ember amber, burnt rose.
+teal, cold cyan, plasma magenta, acid lime, twitch violet, carcosan blood, burnt
+rose. Twitch Violet is Twitch's own `#9146FF` and puts white text on the header,
+as Twitch does; the other seven are light, saturated colours with black text on
+top. Carcosan Blood is the colour that used to be called ember amber, and Twitch
+Violet was dusk violet -- a saved old name is read as its new one, so the accent
+survives the upgrade.
 The choice is saved in the browser's localStorage, so it survives a reload, and
 it drives one CSS property — the header, focus rings, the on-switch, pressed
-chips and warning text all follow it. Text on the accent stays black at every
-option, which is why each accent is a light, saturated colour rather than a dark
-one.
+chips and warning text all follow it.
 
 ---
 

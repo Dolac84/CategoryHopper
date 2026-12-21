@@ -46,7 +46,7 @@ const updateCheck = require('./update-check');
 const updater = require('./updater');
 
 const APP_NAME = 'CategoryHopper';
-const VERSION = '2.1.1';
+const VERSION = '2.2.0';
 
 // In the packaged app the launcher owns CategoryHopper.exe and unpacks this app
 // into <installDir>\runtime\app. The launcher passes the install folder, so an

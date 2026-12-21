@@ -25,6 +25,7 @@ import assert from 'node:assert';
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PORT = Number(process.env.CATEGORYHOPPER_PORT || 4780);
 const URL_BASE = `http://localhost:${PORT}`;
+const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 
 let pass = 0;
 let fail = 0;
@@ -292,11 +293,11 @@ try {
   }
 
   if (started) {
-    await okAsync('/api/state reports version 2.1.1 and not linked', async () => {
+    await okAsync(`/api/state reports version ${VERSION} and not linked`, async () => {
       const r = await fetch(URL_BASE + '/api/state');
       const b = await r.json();
       assert.equal(b.ok, true);
-      assert.equal(b.app.version, '2.1.1');
+      assert.equal(b.app.version, VERSION);
       assert.equal(b.linked, false);
       assert.equal(b.usingShippedApp, true);
       assert.equal(b.pkce, true);
@@ -384,9 +385,9 @@ try {
       });
     });
 
-    await okAsync('the level lives at 2.1.1 in package.json too', async () => {
+    await okAsync(`the level lives at ${VERSION} in package.json too`, async () => {
       const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-      assert.equal(pkg.version, '2.1.1');
+      assert.equal(pkg.version, VERSION);
       assert.deepEqual(pkg.dependencies, {}, 'zero dependencies');
     });
 
@@ -405,7 +406,7 @@ try {
     assert.equal(b.ok, true);
     assert.equal(b.cap, 500);
     assert.ok(Array.isArray(b.lines));
-    assert.ok(b.lines.some((l) => /2\.1\.1/.test(l.text)), 'the startup version line is missing');
+    assert.ok(b.lines.some((l) => l.text.includes(VERSION)), 'the startup version line is missing');
     assert.ok(b.lines.some((l) => /listen|localhost/i.test(l.text)), 'the startup listen line is missing');
     const asText = JSON.stringify(b);
     assert.equal(/refresh_token=|access_token=|Bearer [A-Za-z0-9]{10,}/.test(asText), false, 'something token-shaped is in the console');
@@ -438,6 +439,20 @@ try {
       const res = await fetch(URL_BASE + icon.src);
       assert.equal(res.status, 200, icon.src + ' did not load');
       assert.ok(/image\/png/.test(res.headers.get('content-type') || ''), icon.src + ' is not a png');
+    }
+  });
+
+  await okAsync('the header logo is served and every icon ships inside the exe payload', async () => {
+    const r = await fetch(URL_BASE + '/icons/mark-white.png');
+    assert.equal(r.status, 200, 'mark-white.png did not load');
+    const buf = Buffer.from(await r.arrayBuffer());
+    assert.equal(buf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'mark-white.png is not a png');
+    // The exe carries its own copy of the app: a file the page asks for but
+    // make-payload.mjs does not list would 404 only in the installed app.
+    const payloadSrc = fs.readFileSync(path.join(ROOT, 'hopper-rs', 'make-payload.mjs'), 'utf8');
+    const listed = [...payloadSrc.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    for (const f of fs.readdirSync(path.join(ROOT, 'public', 'icons'))) {
+      assert.ok(listed.includes('public/icons/' + f), 'public/icons/' + f + ' is not in the payload list');
     }
   });
 

@@ -1,4 +1,4 @@
-# CategoryHopper 2.1.1 - native launcher, WebView2 window, bundled Node runtime
+# CategoryHopper 2.2.0 - native launcher, WebView2 window, bundled Node runtime
 
 `CategoryHopper.exe` is the app's entry point. It replaces `node server.js`
 without replacing any of the app: the Node code is carried inside the exe and
@@ -143,6 +143,20 @@ The 2.1.0 additions:
   Edge page harness for the Maintenance button and update notice
 - `powershell -File tools/proof-upgrade-keep-data.ps1` - real Inno stand-in
   upgrade over the same folder, and a different-folder install left alone
+
+The 2.2.0 additions:
+
+- `tools/proof-window-size.ps1` - boots the built exe on its own desktop and
+  checks the first launch opens at 1120x860, a resize is remembered in
+  `data\window.json` and wins on the next launch, and a nonsense file falls
+  back to the default
+- `tools/check-ui.mjs` - the page harness in headless Edge: theme list names
+  and colours (Twitch Violet `#9146FF`, Carcosan Blood), old saved accent ids,
+  the white header logo, and the 17-click rainbow easter egg (16 = nothing,
+  17 = on, 33 = still on, 34 = off, reduced motion holds still). `--shots DIR`
+  also writes the screenshots
+- `tools/make-icon.py` also renders `public/icons/mark-white.png`, the header
+  logo: the same rabbit + Twitch mark in white with a transparent background
 
 The 2.1.1 additions:
 
