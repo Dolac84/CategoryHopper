@@ -44,7 +44,7 @@ const nameMatch = require('./name-match');
 const resolvePlan = require('./resolve-plan');
 
 const APP_NAME = 'CategoryHopper';
-const VERSION = '1.2.0';
+const VERSION = '2.0.0';
 
 // The registered redirect lives on this port and no other. Twitch's console
 // matches it byte for byte, and the shipped client ID is registered against

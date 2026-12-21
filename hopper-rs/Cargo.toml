@@ -1,0 +1,22 @@
+[package]
+name = "categoryhopper"
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+description = "CategoryHopper: sets a Twitch channel's category to the Steam game that is running."
+
+# ---------------------------------------------------------------------------
+# Release shaping: one small exe, so every size knob is on.
+# ---------------------------------------------------------------------------
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[dependencies]
+# Decodes the embedded Node runtime (an .xz stream) in pure Rust. This is the
+# only dependency: the launcher is a supervisor, not a web server, and every
+# Win32 call it needs (job object, MessageBoxW) is declared by hand in main.rs.
+lzma-rs = { version = "0.3", default-features = false }
