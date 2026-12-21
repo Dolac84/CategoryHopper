@@ -3,8 +3,22 @@
 Sets your Twitch category to whatever Steam game you are playing. That is the
 whole app: no roulette, no library browser, no stats.
 
-Version 2.1.0. One exe carries the app and its Node runtime, and owns a real
+Version 2.1.1. One exe carries the app and its Node runtime, and owns a real
 window with no browser toolbar.
+
+New in 2.1.1:
+
+- **the server stops when the window closes.** Closing the WebView2 window now
+  ends the Node server at once; the Edge fallback window gets its own Edge
+  profile so the launcher can wait for that window and stop the server with it;
+  and the server itself now stops when the page that was showing it goes away.
+  2.0.0 opened an Edge `--app=` window and then waited on the server, so
+  closing the window left both the launcher and the server running.
+- **the installer gets past a leftover process.** An upgrade no longer stops at
+  "Setup was unable to automatically close all applications": it ends any
+  `CategoryHopper.exe` / `node.exe` running from the folder it is installing
+  into (other folders are left alone), and names the process and path if it
+  could not.
 
 New in 2.1.0:
 

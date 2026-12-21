@@ -292,11 +292,11 @@ try {
   }
 
   if (started) {
-    await okAsync('/api/state reports version 2.1.0 and not linked', async () => {
+    await okAsync('/api/state reports version 2.1.1 and not linked', async () => {
       const r = await fetch(URL_BASE + '/api/state');
       const b = await r.json();
       assert.equal(b.ok, true);
-      assert.equal(b.app.version, '2.1.0');
+      assert.equal(b.app.version, '2.1.1');
       assert.equal(b.linked, false);
       assert.equal(b.usingShippedApp, true);
       assert.equal(b.pkce, true);
@@ -384,9 +384,9 @@ try {
       });
     });
 
-    await okAsync('the level lives at 2.1.0 in package.json too', async () => {
+    await okAsync('the level lives at 2.1.1 in package.json too', async () => {
       const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-      assert.equal(pkg.version, '2.1.0');
+      assert.equal(pkg.version, '2.1.1');
       assert.deepEqual(pkg.dependencies, {}, 'zero dependencies');
     });
 
@@ -405,7 +405,7 @@ try {
     assert.equal(b.ok, true);
     assert.equal(b.cap, 500);
     assert.ok(Array.isArray(b.lines));
-    assert.ok(b.lines.some((l) => /2\.1\.0/.test(l.text)), 'the startup version line is missing');
+    assert.ok(b.lines.some((l) => /2\.1\.1/.test(l.text)), 'the startup version line is missing');
     assert.ok(b.lines.some((l) => /listen|localhost/i.test(l.text)), 'the startup listen line is missing');
     const asText = JSON.stringify(b);
     assert.equal(/refresh_token=|access_token=|Bearer [A-Za-z0-9]{10,}/.test(asText), false, 'something token-shaped is in the console');

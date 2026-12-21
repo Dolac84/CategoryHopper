@@ -10,7 +10,7 @@ REM Run installer\stage.cmd first; this zips stage\CategoryHopper as-is.
 setlocal
 set REPO=%~dp0..
 set STAGE=%REPO%\stage\CategoryHopper
-set ZIP=%REPO%\dist\CategoryHopper-2.1.0-portable.zip
+set ZIP=%REPO%\dist\CategoryHopper-2.1.1-portable.zip
 if not exist "%STAGE%\CategoryHopper.exe" (
   echo stage\CategoryHopper is missing - run installer\stage.cmd first
   exit /b 1

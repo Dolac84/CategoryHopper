@@ -149,7 +149,7 @@ Copy-Item (Join-Path $repo 'LICENSE') (Join-Path $newStage 'LICENSE.txt') -Force
 Copy-Item (Join-Path $repo 'README.md') (Join-Path $newStage 'README.txt') -Force
 
 $oldSetup = Build-StandIn '2.0.0' $oldStage 'CategoryHopper-proof-2.0.0-setup' $outDir $desktopDir $groupDir
-$newSetup = Build-StandIn '2.1.0' $newStage 'CategoryHopper-proof-2.1.0-setup' $outDir $desktopDir $groupDir
+$newSetup = Build-StandIn '2.1.1' $newStage 'CategoryHopper-proof-2.1.1-setup' $outDir $desktopDir $groupDir
 Write-Host ('stand-ins: ' + (Split-Path -Leaf $oldSetup) + ' / ' + (Split-Path -Leaf $newSetup))
 
 # ---- case 1: same folder upgrade keeps data and removes old runtime -------
@@ -177,18 +177,18 @@ foreach ($k in $userFiles.Keys) {
 }
 
 $p = Run-Setup $newSetup $appA (Join-Path $WorkRoot 'a-new-install.log')
-if ($p.ExitCode -ne 0) { Fail ("2.1.0 upgrade exit $($p.ExitCode)") }
+if ($p.ExitCode -ne 0) { Fail ("2.1.1 upgrade exit $($p.ExitCode)") }
 
 $afterHash = @{}
 foreach ($k in $userFiles.Keys) { $afterHash[$k] = Hash-File (Join-Path $dataA $k) }
 $dataOk = $true
 foreach ($k in $userFiles.Keys) { if ($afterHash[$k] -ne $beforeHash[$k]) { $dataOk = $false; Write-Host ("  changed: $k") } }
 if (-not $dataOk) { Fail 'user data changed across the same-folder upgrade' }
-Write-Host 'ok   user data files are byte-identical across the 2.0.0 -> 2.1.0 upgrade'
+Write-Host 'ok   user data files are byte-identical across the 2.0.0 -> 2.1.1 upgrade'
 
 $instExe = Join-Path $appA 'CategoryHopper.exe'
-if ((Hash-File $instExe) -ne $newHash) { Fail 'installed 2.1.0 exe is not the built exe' }
-Write-Host 'ok   installed exe matches the built 2.1.0 exe'
+if ((Hash-File $instExe) -ne $newHash) { Fail 'installed 2.1.1 exe is not the built exe' }
+Write-Host 'ok   installed exe matches the built 2.1.1 exe'
 
 if (Test-Path (Join-Path $appA 'runtime')) {
   Fail 'previous runtime\ was not removed by the same-folder upgrade'
@@ -202,7 +202,7 @@ Write-Host ('ok   one uninstall entry points at the same folder (DisplayVersion 
 
 $stNew = Start-Boot $instExe $appA 4794
 Write-Host ('new on same-folder: /api/state version ' + $stNew.app.version)
-if ($stNew.app.version -ne '2.1.0') { Fail ('new version wrong: ' + $stNew.app.version) }
+if ($stNew.app.version -ne '2.1.1') { Fail ('new version wrong: ' + $stNew.app.version) }
 foreach ($k in $userFiles.Keys) {
   if ((Hash-File (Join-Path $dataA $k)) -ne $beforeHash[$k]) { Fail ("user data changed after boot: $k") }
 }
@@ -232,7 +232,7 @@ $p = Run-Setup $newSetup $appC (Join-Path $WorkRoot 'c-new-install.log')
 if ($p.ExitCode -ne 0) { Fail ("app-c new install exit $($p.ExitCode)") }
 if (-not (Test-Path (Join-Path $appB 'CategoryHopper.exe'))) { Fail 'different-folder install deleted the other copy' }
 if ((Hash-File (Join-Path $appC 'CategoryHopper.exe')) -ne $newHash) { Fail 'app-c does not hold the new exe' }
-Write-Host 'ok   installing 2.1.0 into a second folder leaves the first folder alone'
+Write-Host 'ok   installing 2.1.1 into a second folder leaves the first folder alone'
 
 $regC = Get-ItemProperty $PROOF_KEY
 if ((Norm-Path $regC.InstallLocation) -ne (Norm-Path $appC)) { Fail 'new install registry key does not point at app-c' }

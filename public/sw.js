@@ -10,7 +10,7 @@
  *     must say "server not running", not open a frozen copy of yesterday
  */
 
-const VERSION = 'v2.1.0';
+const VERSION = 'v2.1.1';
 const SHELL_CACHE = 'categoryhopper-shell-' + VERSION;
 
 const SHELL = [

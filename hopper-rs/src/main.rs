@@ -1,5 +1,5 @@
 // ===========================================================================
-// CategoryHopper 2.1.0 — the native entry point
+// CategoryHopper 2.1.1 — the native entry point
 // ===========================================================================
 //
 // This exe replaces `node server.js`. It carries, inside itself:
@@ -27,6 +27,15 @@
 //   Node  the entire app: routes, Twitch PKCE, Helix, Steam index, watcher,
 //         token file, logging. Byte for byte the 1.2.0 code.
 //
+// 2.1.1: the server now stops when the window closes, on both window paths.
+//   Closing the WebView2 window terminates the job (the Node child dies) before
+//   the event loop exits. The Edge fallback owns a dedicated profile under
+//   data\edge-fallback-profile so the Edge process it starts lives exactly as
+//   long as the window; that process is in the same job, and the launcher waits
+//   for it and then terminates the job. Killing the launcher still kills the
+//   whole job. The server also has its own backstop: data\..\server.js shuts
+//   down a launcher-owned server once the page's presence stream has gone.
+//
 // Flags:
 //   --no-open   start the server but do not open the app window (testing)
 //   --check     start, wait for /api/state to answer, exit 0 or 1
@@ -36,6 +45,8 @@
 //   CATEGORYHOPPER_PORT       port to serve on (default 4780)
 //   TCS_DATA_DIR              data folder (default <exe folder>\data)
 //   CATEGORYHOPPER_NO_OPEN=1  same as --no-open
+//   CATEGORYHOPPER_FORCE_FALLBACK=1  skip WebView2 and use the Edge window
+//                                    (lets a headless test exercise the fallback)
 //
 // Build: see hopper-rs/README.md. Everything below is plain std plus four
 // hand-declared Win32 calls; there is no Win32 crate in the dependency set.
@@ -120,6 +131,7 @@ extern "system" {
     fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> *mut c_void;
     fn SetInformationJobObject(job: *mut c_void, class: i32, info: *mut c_void, len: u32) -> i32;
     fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+    fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
 }
 
 #[link(name = "user32")]
@@ -127,11 +139,9 @@ extern "system" {
     fn MessageBoxW(window: *mut c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
 }
 
-/// Put `child` in a job whose close kills it. Returns the job handle, which the
-/// caller keeps alive for the life of the process.
-fn make_kill_on_close_job(child: &Child) -> *mut c_void {
-    use std::os::windows::io::AsRawHandle;
-
+/// A job whose close kills every process in it. Returns the job handle, which
+/// the caller keeps alive for the life of the process.
+fn make_kill_on_close_job() -> *mut c_void {
     unsafe {
         let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
         if job.is_null() {
@@ -148,11 +158,32 @@ fn make_kill_on_close_job(child: &Child) -> *mut c_void {
         if ok == 0 {
             return std::ptr::null_mut();
         }
-        // A child created with CREATE_NO_WINDOW is already in our job if the
-        // launcher itself was started by one; assigning is then a no-op error,
-        // which is harmless.
-        let _ = AssignProcessToJobObject(job, child.as_raw_handle() as *mut c_void);
         job
+    }
+}
+
+/// Put one more process (the Node child, or the fallback Edge window) in the
+/// job. A child already in another job cannot be added; the error is harmless
+/// and the kill-on-close behaviour still holds for the job we did create.
+fn add_to_job(job: *mut c_void, child: &Child) {
+    use std::os::windows::io::AsRawHandle;
+    if job.is_null() {
+        return;
+    }
+    unsafe {
+        let _ = AssignProcessToJobObject(job, child.as_raw_handle() as *mut c_void);
+    }
+}
+
+/// Kill everything in the job now, before this process exits. The job's
+/// kill-on-close flag is the backstop; this makes it immediate and explicit
+/// when the window closes or the Edge fallback window is gone.
+fn end_job(job: *mut c_void) {
+    if job.is_null() {
+        return;
+    }
+    unsafe {
+        let _ = TerminateJobObject(job, 0);
     }
 }
 
@@ -315,19 +346,52 @@ fn wait_for_port(port: u16, limit: Duration) -> bool {
     false
 }
 
-/// The fallback: open the app as its own Edge window, as 2.0.0 did.
-/// Never Chrome. Only used when WebView2 cannot be created on this machine.
-fn open_app_window(port: u16) {
+/// Find msedge.exe. Edge is not on PATH, so the launcher looks where Edge
+/// installs itself. Returns None when Edge is not installed.
+fn find_msedge() -> Option<PathBuf> {
+    for var in ["ProgramFiles(x86)", "ProgramFiles", "LocalAppData"] {
+        if let Ok(base) = std::env::var(var) {
+            let p = PathBuf::from(base)
+                .join("Microsoft")
+                .join("Edge")
+                .join("Application")
+                .join("msedge.exe");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// The fallback: open the app in its own Edge window. Never Chrome.
+///
+/// The window is given a profile of its own under data\edge-fallback-profile,
+/// so the Edge process started here is the browser process for that window and
+/// stays alive exactly as long as the window does. (With the user's normal
+/// profile the started process would hand the URL to an already-running Edge
+/// and exit at once, which is why 2.0.0 could not tell when the window closed.)
+/// Returns the Edge process so the caller can wait on it and put it in the job.
+fn open_edge_window(port: u16, data: &Path) -> Option<Child> {
+    let edge = find_msedge()?;
+    let profile = data.join("edge-fallback-profile");
+    let _ = std::fs::create_dir_all(&profile);
     let url = format!("http://localhost:{port}/");
-    let spawned = Command::new("msedge.exe")
+    Command::new(&edge)
         .arg(format!("--app={url}"))
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .args(["--no-first-run", "--no-default-browser-check", "--window-size=1120,860"])
         .creation_flags(CREATE_NO_WINDOW)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
-    if spawned.is_ok() {
-        return;
-    }
+        .spawn()
+        .ok()
+}
+
+/// Last resort when there is no WebView2 and no Edge: the default browser.
+/// The server's presence watchdog stops the server when that page goes away.
+fn open_default_browser(port: u16) {
+    let url = format!("http://localhost:{port}/");
     let _ = Command::new("cmd.exe")
         .args(["/c", "start", "", &url])
         .creation_flags(CREATE_NO_WINDOW)
@@ -337,13 +401,14 @@ fn open_app_window(port: u16) {
 /// Own the app window with WebView2. No browser toolbar, no tabs, no address
 /// bar: the exe owns a native window whose only content is the local UI.
 ///
-/// The event loop also supervises the Node child. Closing the window ends this
-/// process and its kill-on-close job ends the server; if the server dies first,
-/// the monitor thread posts an event and the window closes with it.
+/// The event loop also supervises the Node child. Closing the window terminates
+/// the job (the server dies at once) and then ends this process; if the server
+/// dies first, the monitor thread posts an event and the window closes with it.
 fn run_webview(
     port: u16,
     child: Option<Child>,
     data: &Path,
+    job: usize,
 ) -> Result<(), (Option<Child>, String)> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -391,9 +456,12 @@ fn run_webview(
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                // The window is closing: stop the server now, not eventually.
+                end_job(job as *mut c_void);
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(UserEvent::ServerExited) => {
+                end_job(job as *mut c_void);
                 *control_flow = ControlFlow::Exit;
             }
             _ => {}
@@ -401,21 +469,41 @@ fn run_webview(
     })
 }
 
-/// Try the owned WebView2 window, then fall back to Edge --app. On success the
-/// returned Option is None (the window ran and closed); on fallback it carries
-/// the still-running Node child so main can wait for it as before.
-fn open_app(port: u16, child: Option<Child>, data: &Path) -> Option<Child> {
-    match run_webview(port, child, data) {
-        Ok(()) => None,
-        Err((child, why)) => {
-            log_line(
-                data,
-                &format!("WebView2 window unavailable ({why}); falling back to Edge --app"),
-            );
-            open_app_window(port);
-            child
+/// Try the owned WebView2 window, then the Edge --app window, then the default
+/// browser. Returns None when the WebView2 window ran and closed (that path
+/// never returns); otherwise returns the process whose exit means "the window
+/// is closed" - the Edge browser process in the fallback, or the Node child
+/// when only the default browser was available.
+fn open_app(
+    port: u16,
+    mut child: Option<Child>,
+    data: &Path,
+    job: *mut c_void,
+) -> Option<Child> {
+    let forced = std::env::var("CATEGORYHOPPER_FORCE_FALLBACK").as_deref() == Ok("1");
+    if !forced {
+        match run_webview(port, child.take(), data, job as usize) {
+            Ok(()) => return None,
+            Err((returned, why)) => {
+                child = returned;
+                log_line(
+                    data,
+                    &format!("WebView2 window unavailable ({why}); falling back to Edge --app"),
+                );
+            }
         }
     }
+    if let Some(c) = open_edge_window(port, data) {
+        add_to_job(job, &c);
+        log_line(data, "Edge --app window owns the app; the server ends with that window");
+        return Some(c);
+    }
+    log_line(
+        data,
+        "Edge was not found; opening the app in the default browser (the server stops when its page closes)",
+    );
+    open_default_browser(port);
+    child
 }
 
 // ---------------------------------------------------------------------------
@@ -447,9 +535,11 @@ fn main() {
     if port_answers(port) {
         log_line(&data, &format!("{APP_NAME} {VERSION}: already serving on port {port}"));
         if !no_open && !one_shot {
-            if let Some(mut c) = open_app(port, None, &data) {
+            let job = make_kill_on_close_job();
+            if let Some(mut c) = open_app(port, None, &data, job) {
                 let _ = c.wait();
             }
+            end_job(job);
         }
         return;
     }
@@ -516,9 +606,10 @@ fn main() {
         }
     };
 
-    // Keep the job handle alive: dropping the process would close it and kill
-    // the server, which is exactly the behaviour wanted on exit.
-    let _job = make_kill_on_close_job(&child);
+    // Keep the job handle alive: closing it (including when this process dies)
+    // kills everything in it, which is exactly the behaviour wanted on exit.
+    let job = make_kill_on_close_job();
+    add_to_job(job, &child);
 
     let up = wait_for_port(port, Duration::from_secs(40));
     log_line(
@@ -548,13 +639,16 @@ fn main() {
     }
 
     if !no_open {
-        if let Some(mut c) = open_app(port, Some(child), &data) {
-            // WebView2 unavailable: Edge --app is showing the UI, so keep
-            // supervising the server exactly as before.
+        if let Some(mut c) = open_app(port, Some(child), &data, job) {
+            // No WebView2: the returned process is the Edge window (or the Node
+            // child when only the default browser was available). Its exit is
+            // the user closing the window: stop the server with it.
             let _ = c.wait();
         }
+        end_job(job);
     } else {
         // --no-open: no window, just supervise the server until it stops.
         let _ = child.wait();
+        end_job(job);
     }
 }

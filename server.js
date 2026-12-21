@@ -46,7 +46,7 @@ const updateCheck = require('./update-check');
 const updater = require('./updater');
 
 const APP_NAME = 'CategoryHopper';
-const VERSION = '2.1.0';
+const VERSION = '2.1.1';
 
 // In the packaged app the launcher owns CategoryHopper.exe and unpacks this app
 // into <installDir>\runtime\app. The launcher passes the install folder, so an
@@ -70,6 +70,17 @@ const MAP_FILE = path.join(DATA_DIR, 'category-map.json');
 const LINK_FILE = process.env.CATEGORYHOPPER_LINK_FILE || path.join(DATA_DIR, 'twitch-link.enc');
 const LOG_FILE = path.join(DATA_DIR, 'server.log');
 const ART_CACHE = path.join(DATA_DIR, 'art-cache.json');
+
+// The app window belongs to the launcher, and the server belongs to the window.
+// The page keeps /api/presence open for as long as it is on screen; once a page
+// has connected and then none is left for a short grace period (so a reload
+// never counts), a launcher-owned server stops. This is the backstop for every
+// window path - WebView2, the Edge fallback and the default browser - and
+// covers a launcher that was killed some other way. A hand-run `node server.js`
+// (no launcher) is never touched.
+const UI_PRESENCE_GRACE_MS = Math.max(1000, Number(process.env.CATEGORYHOPPER_UI_GONE_MS || 15000));
+const UI_PRESENCE_ENFORCED = LAUNCHED_BY_EXE && process.env.CATEGORYHOPPER_NO_PRESENCE_EXIT !== '1';
+const uiPresence = { clients: 0, seen: false, closedAt: 0 };
 
 // Art: two addresses are arithmetic, and the third (Steam's content-hashed
 // header, the only one newer titles have) is asked of Steam once per game and
@@ -941,6 +952,36 @@ async function handle(req, res) {
       return json(res, 200, { ok: true, url: found.url, tier: found.tier, appid });
     }
 
+    /* ---- presence: the open page holds this stream; closing the window
+       ends it, and the watchdog below stops the server ---- */
+    if (p === '/api/presence' && req.method === 'GET') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-store',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      uiPresence.clients += 1;
+      uiPresence.seen = true;
+      uiPresence.closedAt = 0;
+      const beat = setInterval(() => { try { res.write(': present\n\n'); } catch { /* closed */ } }, 15000);
+      if (beat.unref) beat.unref();
+      let done = false;
+      const close = () => {
+        if (done) return;
+        done = true;
+        clearInterval(beat);
+        uiPresence.clients = Math.max(0, uiPresence.clients - 1);
+        if (uiPresence.clients === 0) uiPresence.closedAt = Date.now();
+        try { res.end(); } catch { /* already closed */ }
+      };
+      req.on('close', close);
+      req.on('error', close);
+      req.on('aborted', close);
+      res.write(': present\n\n');
+      return;
+    }
+
     /* ---- console: the server's own output, for the page's tab ---- */
     if (p === '/api/console' && req.method === 'GET') {
       // A snapshot first, so an opening tab is never blank...
@@ -1474,6 +1515,18 @@ function listenOn(server, host) {
 
   for (const sig of ['SIGINT', 'SIGTERM']) {
     process.on(sig, () => { shutdown(sig); });
+  }
+
+  // See UI_PRESENCE_* above: the server stops itself when the page that has
+  // been talking to it goes away.
+  if (UI_PRESENCE_ENFORCED) {
+    const presenceTimer = setInterval(() => {
+      if (uiPresence.seen && uiPresence.clients === 0 && uiPresence.closedAt > 0
+          && Date.now() - uiPresence.closedAt >= UI_PRESENCE_GRACE_MS) {
+        shutdown('app window closed');
+      }
+    }, 1000);
+    if (presenceTimer.unref) presenceTimer.unref();
   }
 })().catch((err) => {
   console.error('Failed to start: ' + errText(err));
