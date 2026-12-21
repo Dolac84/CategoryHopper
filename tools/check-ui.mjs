@@ -230,30 +230,35 @@ try {
     const px = (x, y) => Array.from(g.getImageData(x, y, 1, 1).data);
     const corner = px(0, 0), corner2 = px(255, 255);
     const data = g.getImageData(0, 0, 256, 256).data;
-    let white = 0, coloured = 0;
+    let white = 0, cream = 0, violet = 0, black = 0, other = 0;
     for (let i = 0; i < data.length; i += 4) {
       const r = data[i], gg = data[i + 1], b = data[i + 2], al = data[i + 3];
-      if (al === 0) continue;
-      if (al > 200 && r > 235 && gg > 235 && b > 235) white++;
-      else if (r !== gg || gg !== b) coloured++;
+      if (al < 200) continue;
+      if (r > 245 && gg > 245 && b > 245) white++;
+      else if (Math.abs(r - 235) <= 8 && Math.abs(gg - 232) <= 8 && Math.abs(b - 226) <= 8) cream++;
+      else if (b > 220 && r >= 120 && r <= 180 && gg >= 45 && gg <= 105) violet++;
+      else if (r < 30 && gg < 30 && b < 30) black++;
+      else other++;
     }
     const box = wrap.getBoundingClientRect();
     const hb = document.querySelector('header').getBoundingClientRect();
     return { ok: true, src: img.getAttribute('src'), natural: img.naturalWidth + 'x' + img.naturalHeight,
-      text: wrap.textContent.trim(), tag: wrap.tagName, corner, corner2, white, coloured,
+      text: wrap.textContent.trim(), tag: wrap.tagName, corner, corner2, white, cream, violet, black, other,
       w: Math.round(box.width), h: Math.round(box.height), headerH: Math.round(hb.height),
       filter: getComputedStyle(img).filter };
   })()`);
-  ok('header logo is the mark-white image, not the old text glyph',
-    logo.ok && logo.src === '/icons/mark-white.png' && logo.natural === '256x256' && logo.text === '', JSON.stringify(logo));
+  ok('header logo is the SVG mascot mark, not the old white glyph',
+    logo.ok && logo.src === '/icons/mark.svg?v=' + PKG.version && logo.natural === '256x256' && logo.text === '',
+    JSON.stringify(logo));
   ok('header logo has a transparent background (corners alpha 0)', logo.corner[3] === 0 && logo.corner2[3] === 0, JSON.stringify(logo));
-  ok('header logo pixels are white only -- no purple tile, no colour left',
-    logo.white > 1000 && logo.coloured === 0, 'white=' + logo.white + ' coloured=' + logo.coloured);
+  ok('header logo is a rabbit-tech sticker: cream fill, black line, white keyline, Twitch Violet headset',
+    logo.cream > 8000 && logo.black > 2000 && logo.white > 1500 && logo.violet > 1500 && logo.other < 4000,
+    JSON.stringify({ cream: logo.cream, black: logo.black, white: logo.white, violet: logo.violet, other: logo.other }));
   ok('header logo is clickable artwork 40 px square inside the 50 px bar',
     logo.tag === 'BUTTON' && logo.w >= 38 && logo.w <= 44 && logo.w === logo.h && logo.h <= logo.headerH && logo.headerH === 50,
     JSON.stringify({ w: logo.w, h: logo.h, headerH: logo.headerH }));
-  ok('header logo has a black outline so it reads on bright themes',
-    /rgb\(0,\s*0,\s*0\)/.test(logo.filter), logo.filter);
+  ok('header logo needs no CSS outline filter: the sticker carries its own black line and white keyline',
+    logo.filter === 'none' || logo.filter === '' || logo.filter === 'none', logo.filter);
   const appIconKept = await evaluate(`fetch('/icons/icon-512.png').then(r => r.ok)`);
   ok('the app icon is still shipped as before', appIconKept === true);
 

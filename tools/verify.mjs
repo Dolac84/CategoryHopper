@@ -443,10 +443,17 @@ try {
   });
 
   await okAsync('the header logo is served and every icon ships inside the exe payload', async () => {
-    const r = await fetch(URL_BASE + '/icons/mark-white.png');
-    assert.equal(r.status, 200, 'mark-white.png did not load');
-    const buf = Buffer.from(await r.arrayBuffer());
-    assert.equal(buf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'mark-white.png is not a png');
+    const r = await fetch(URL_BASE + '/icons/mark.svg');
+    assert.equal(r.status, 200, 'mark.svg did not load');
+    assert.ok(/image\/svg\+xml/.test(r.headers.get('content-type') || ''), 'mark.svg is not served as image/svg+xml');
+    const svg = await r.text();
+    assert.ok(/viewBox="0 0 256 256"/.test(svg), 'mark.svg is not a square 256 viewBox');
+    assert.equal(svg.includes('#9146FF'), true, 'mark.svg has no Twitch Violet accent');
+    assert.equal(svg.includes('#EBE8E2'), true, 'mark.svg has no cream rabbit fill');
+    assert.equal(svg.includes('#FEFEFE'), true, 'mark.svg has no white outer keyline');
+    assert.equal(/<image|href="http/.test(svg), false, 'mark.svg pulls in an external image');
+    const missingOld = await fetch(URL_BASE + '/icons/mark-white.png');
+    assert.equal(missingOld.status, 404, 'the old mark-white.png is still being served');
     // The exe carries its own copy of the app: a file the page asks for but
     // make-payload.mjs does not list would 404 only in the installed app.
     const payloadSrc = fs.readFileSync(path.join(ROOT, 'hopper-rs', 'make-payload.mjs'), 'utf8');

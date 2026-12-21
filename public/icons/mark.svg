@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="CategoryHopper rabbit mascot">
+  <title>CategoryHopper mascot: rabbit head with a Twitch-violet headset</title>
+  <!--
+    rabbit-tech style mascot (unofficial; style after rabbit inc. reference sticker pack)
+    cream fill #EBE8E2, black line, thick white outer keyline, Twitch Violet #9146FF accent
+  -->
+  <g transform="translate(128 126) scale(1.13) translate(-128 -124)">
+    <!-- 1. white outer keyline (silhouettes only) -->
+    <g fill="#FEFEFE" stroke="#FEFEFE" stroke-width="19" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M78 116 L54 46 Q49 30 64 25 L72 22 Q86 18 92 32 L112 92 Q116 100 124 100 L132 100 Q140 100 143 92 L157 32 Q161 18 175 21 L184 23 Q199 27 195 43 L178 116 Q196 132 202 160 Q210 190 198 208 Q187 228 160 228 L96 228 Q69 228 58 208 Q46 190 54 160 Q60 132 78 116 Z"/>
+      <path d="M74 104 C82 80 102 79 128 79 C158 79 186 86 196 144" fill="none" stroke-width="27"/>
+      <circle cx="197" cy="156" r="24"/>
+      <path d="M196 178 Q191 206 158 212" fill="none" stroke-width="24"/>
+      <rect x="138" y="201" width="28" height="20" rx="10"/>
+    </g>
+
+    <!-- 2. ink + fills -->
+    <path d="M78 116 L54 46 Q49 30 64 25 L72 22 Q86 18 92 32 L112 92 Q116 100 124 100 L132 100 Q140 100 143 92 L157 32 Q161 18 175 21 L184 23 Q199 27 195 43 L178 116 Q196 132 202 160 Q210 190 198 208 Q187 228 160 228 L96 228 Q69 228 58 208 Q46 190 54 160 Q60 132 78 116 Z" fill="#EBE8E2" stroke="#000000" stroke-width="7" stroke-linejoin="round"/>
+
+    <!-- headset headband (Twitch Violet) -->
+    <path d="M74 104 C82 80 102 79 128 79 C158 79 186 86 196 144" fill="none" stroke="#000000" stroke-width="16" stroke-linecap="round"/>
+    <path d="M74 104 C82 80 102 79 128 79 C158 79 186 86 196 144" fill="none" stroke="#9146FF" stroke-width="8" stroke-linecap="round"/>
+
+    <!-- earcup: violet disc, black hub with cream ring -->
+    <circle cx="197" cy="156" r="24" fill="#9146FF" stroke="#000000" stroke-width="7"/>
+    <circle cx="197" cy="156" r="12" fill="#000000" stroke="#EBE8E2" stroke-width="5"/>
+
+    <!-- boom mic to the front, violet capsule -->
+    <path d="M196 178 Q191 206 158 212" fill="none" stroke="#000000" stroke-width="9" stroke-linecap="round"/>
+    <rect x="138" y="201" width="28" height="20" rx="10" fill="#9146FF" stroke="#000000" stroke-width="6"/>
+
+    <!-- canonical face: left slash, X eye, heavy arc eye; no mouth -->
+    <path d="M66 148 Q68 164 78 178" fill="none" stroke="#000000" stroke-width="8" stroke-linecap="round"/>
+    <path d="M91 155 L113 177 M113 155 L91 177" fill="none" stroke="#000000" stroke-width="8" stroke-linecap="round"/>
+    <path d="M133 176 Q148 150 163 176" fill="none" stroke="#000000" stroke-width="10" stroke-linecap="round"/>
+  </g>
+</svg>

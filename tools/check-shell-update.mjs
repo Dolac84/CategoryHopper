@@ -207,6 +207,7 @@ try {
       title: t.textContent.trim(), rendered: t.innerText.trim(), transform: getComputedStyle(t).textTransform,
       markW: Math.round(box.width), markH: Math.round(box.height), headerH: Math.round(hb.height),
       filter: getComputedStyle(img).filter,
+      markSrc: img.getAttribute('src') || '',
       script: (document.querySelector('script[src*="app.js"]') || {}).getAttribute ? document.querySelector('script[src*="app.js"]').getAttribute('src') : null,
       link: document.querySelector('link[rel="stylesheet"]').getAttribute('href'),
     };
@@ -220,10 +221,11 @@ try {
     JSON.stringify(seen.slice(before).filter((x) => /app\.js|styles\.css/.test(x))));
   ok('first load title is rendered as CategoryHopper with no lowercase transform',
     first.title === 'CategoryHopper' && first.rendered === 'CategoryHopper' && first.transform === 'none', JSON.stringify(first));
-  ok('first load has the new mark size and black outline from the new stylesheet',
+  ok('first load has the 40 px SVG mascot mark from the new stylesheet',
     first.markW >= 38 && first.markW <= 44 && first.markH >= 38 && first.markH <= 44
-      && first.markH <= first.headerH && /rgb\(0,\s*0,\s*0\)/.test(first.filter) && first.headerH === 50,
-    JSON.stringify({ mark: first.markW + 'x' + first.markH, headerH: first.headerH, filter: first.filter }));
+      && first.markH <= first.headerH && first.headerH === 50
+      && /^\/icons\/mark\.svg\?v=/.test(first.markSrc),
+    JSON.stringify({ mark: first.markW + 'x' + first.markH, headerH: first.headerH, src: first.markSrc }));
 
   // the two live behaviours Dolac reported, on the DOM that actually loaded
   const clickMark = (n) => evaluate(`(() => { const m = document.getElementById('mark'); for (let i = 0; i < ${n}; i++) m.click(); return 0; })()`);
