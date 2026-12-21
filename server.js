@@ -46,7 +46,7 @@ const updateCheck = require('./update-check');
 const updater = require('./updater');
 
 const APP_NAME = 'CategoryHopper';
-const VERSION = '2.2.0';
+const VERSION = '2.2.1';
 
 // In the packaged app the launcher owns CategoryHopper.exe and unpacks this app
 // into <installDir>\runtime\app. The launcher passes the install folder, so an
@@ -743,6 +743,25 @@ async function startCore() {
   });
   if (updateOutcome) console.log('[update] previous attempt: ' + updateOutcome.status);
 
+  // %TEMP% copies left by an update: the stub writes its folder to cleanup.json
+  // before it starts and deletes what it can when it exits, but its own engine
+  // copy is still running then. This is the thing that removes the rest - no
+  // helper process, no PowerShell. A retry covers the stub still exiting while
+  // the relaunched app boots.
+  let cleanupTries = 0;
+  const sweepStaged = () => {
+    updater.cleanupStagedDirs({ dataDir: DATA_DIR, log: (m) => console.log(m) })
+      .then((r) => {
+        if (r.remaining.length && cleanupTries < 4) {
+          cleanupTries += 1;
+          const t = setTimeout(sweepStaged, 5000);
+          if (t.unref) t.unref();
+        }
+      })
+      .catch(() => { /* best effort */ });
+  };
+  sweepStaged();
+
   // THE CLIENT. Still PKCE against the shipped public client id: there is no
   // secret, here or anywhere. What changed in 1.2.0 is where the refresh token
   // lives — an encrypted file on this PC, so a restart does not need a click.
@@ -1233,6 +1252,11 @@ async function handle(req, res) {
           engine: staged.engine,
           log: (m) => console.log(m),
         });
+        // Written before this process exits so the launcher can tell an update
+        // handoff from an ordinary exit: the staged updater is a child of this
+        // server and inherits the launcher's job, and in 2.1.1 the launcher
+        // ended that job on server exit, killing the updater before it ran.
+        await updater.patchPending(DATA_DIR, { stage: updater.STAGE.HANDOFF, updaterPid: run.pid });
         console.log(`[update] handoff: updater pid ${run.pid}, log ${run.logPath}`);
       } catch (err) {
         console.log('[update] could not start the updater (' + (err && err.message ? err.message : 'error') + ')');

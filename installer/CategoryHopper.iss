@@ -1,5 +1,5 @@
-; CategoryHopper 2.2.0 - per-user installer, no admin.
-; Build: ISCC.exe /DAppVersion=2.2.0 CategoryHopper.iss
+; CategoryHopper 2.2.1 - per-user installer, no admin.
+; Build: ISCC.exe /DAppVersion=2.2.1 CategoryHopper.iss
 ;
 ; Installs CategoryHopper.exe (which carries its own Node runtime and the whole
 ; app inside it) plus the launcher, license and readme to
@@ -8,7 +8,7 @@
 ; folder only; the user's data\ folder (game -> category map, settings and the
 ; encrypted Twitch link) is left alone.
 ;
-; The AppId GUID is unchanged, so 2.2.0 upgrades an existing install in place.
+; The AppId GUID is unchanged, so 2.2.1 upgrades an existing install in place.
 ; An upgrade removes the previous version ONLY when the registry entry for this
 ; AppId names this same folder (see CleanPreviousVersion below), then leaves
 ; data\ byte-intact because no data file ever appears in an install log.
@@ -20,7 +20,7 @@
 ; that live inside the folder being installed, naming any it could not end.
 
 #ifndef AppVersion
-  #define AppVersion "2.2.0"
+  #define AppVersion "2.2.1"
 #endif
 #ifndef AppId
   #define AppId "{{8F3A5C21-6B4D-4E9A-9C7E-2D1B4A6C8E30}"

@@ -62,21 +62,28 @@ const POLL_MS = 200;
  * WHY THIS EXISTS
  * The app copies this stub, plus a ~90 MB copy of its own engine, into
  * %TEMP%\categoryhopper-updater-<pid>-<ts> before starting it (stageUpdaterStub in
- * updater.js). Nothing used to remove that folder afterwards, so every real
- * update left one behind for good - about 90 MB per update, forever.
+ * updater.js). Nothing removed that folder afterwards, so every real update
+ * left one behind for good - about 90 MB per update, forever.
  *
  * WHY IT IS NOT JUST fs.rm
  * The engine copy is the very file this process is running from, so Windows
  * will not let the process delete it: the image is mapped and the handle is
- * ours. Deleting the folder from inside therefore always fails on node.exe,
- * no matter how many retries it gets. Two things together do the job:
+ * ours. Deleting the folder from inside therefore always fails on node.exe.
  *
- *   1. an in-process attempt in a finally block - it removes everything that
- *      is not locked (the stub script, any stray file), so a failed reaper is
- *      still better off than before this existed, and
- *   2. a helper parked at start-up, outside this folder, which waits for this
- *      PID to disappear and only then removes the folder. It survives a crash
- *      or a kill of this process, which is the case a finally block cannot see.
+ * WHAT REPLACED THE POWERSHELL HELPER
+ * An earlier build parked a hidden `cmd /c start /b powershell` helper to wait
+ * for this PID and delete the folder. That helper was fragile: it was a child
+ * of this process, so when the launcher ended its job on exit it died mid-spawn
+ * and cmd printed "error 2147942632 (0x800700e8) when launching powershell.exe".
+ * The job is fixed too, but a cleanup step should not need a second interpreter
+ * at all. Instead:
+ *
+ *   1. an in-process attempt in the finally block removes whatever is not
+ *      locked (the stub script, any stray file), and
+ *   2. the folder is written to data\updates\cleanup.json before any work
+ *      starts. The app deletes the folders on its next start (cleanupStagedDirs
+ *      in updater.js), after this process is gone - which also covers a crash
+ *      or a kill of this process.
  *
  * WHAT IT WILL NOT DELETE
  * Only the folder this script is actually running from, and only when that
@@ -106,84 +113,55 @@ function deleteOwnDirNow() {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 1, retryDelay: 200 });
     return 'removed';
   } catch (err) {
-    // EBUSY/EPERM here is expected: it is our own engine. The parked helper
-    // finishes the job the moment this process is gone.
+    // EBUSY/EPERM here is expected: it is our own engine. The app's next start
+    // finishes the job from cleanup.json now that this process is gone.
     return `partial (${(err && err.code) || (err && err.message) || 'error'})`;
   }
 }
 
-/**
- * Park a helper that outlives us and removes our folder once we are gone.
- *
- * WHY A SEPARATE PROCESS AT ALL
- * The engine copy in this folder is the file this process is running from, and
- * Windows will not let a process delete its own image. A finally block alone
- * can therefore never finish the job; something that runs after this process is
- * gone has to do it. It also covers the case a finally block cannot reach at
- * all: the stub being killed, or crashing hard.
- *
- * WHY cmd "start /b"
- * A detached PowerShell parented to us exits before it does anything on this
- * platform - measured, not assumed: with `detached: true` it returned 0 at once
- * having removed nothing, and only `cmd /c start "" /b` produced a helper that
- * actually outlived the stub and deleted the folder. `/b` means "do not create
- * a new window", together with windowsHide, so nothing appears on screen.
- *
- * WHY A .ps1 FILE RATHER THAN -Command
- * The script is a loop with quotes and braces in it, and cmd re-parses whatever
- * is on the line. A file takes all of that out of cmd's reach. It lives beside
- * the staged folder, not inside it, and removes itself when it is done.
+/*
+ * data\updates\cleanup.json - the staged folders the app deletes on its next
+ * start. Flat {"dirs": [...]}, written through a temp file like pending.json.
+ * It is self-contained on purpose: this script may have to run when the app
+ * tree it came from is already half replaced.
  */
-function parkReaper() {
-  const dir = ownStagedDir(SELF_DIR);
-  if (!dir) return null;
-  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
-  const ps = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const cmd = path.join(systemRoot, 'System32', 'cmd.exe');
-  try {
-    if (!fs.statSync(ps).isFile() || !fs.statSync(cmd).isFile()) return null;
-  } catch { return null; }
+function cleanupFileFor(pendingFile) {
+  return pendingFile ? path.join(path.dirname(pendingFile), 'cleanup.json') : null;
+}
 
-  const scriptPath = path.join(path.dirname(dir), `categoryhopper-cleanup-${process.pid}-${Date.now()}.ps1`);
-  const q = (v) => `'${String(v).replace(/'/g, "''")}'`;
-  const script = [
-    `$d=${q(dir)};`,
-    `$me=${q(scriptPath)};`,
-    `$p=${process.pid};`,
-    '$deadline=(Get-Date).AddMinutes(10);',
-    'while((Get-Process -Id $p -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)){Start-Sleep -Milliseconds 250};',
-    'Start-Sleep -Milliseconds 400;',
-    'for($i=0;$i -lt 120;$i++){',
-    'if(-not (Test-Path -LiteralPath $d)){break};',
-    'try{Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Stop;break}catch{Start-Sleep -Milliseconds 500}',
-    '}',
-    'Remove-Item -LiteralPath $me -Force -ErrorAction SilentlyContinue;',
-  ].join('');
-
+function readCleanup(file) {
   try {
-    // UTF-8 WITH A BOM. Windows PowerShell 5.1 reads a BOM-less .ps1 as ANSI,
-    // turns it into mojibake and executes nothing - measured: the helper started,
-    // wrote no log and deleted nothing. The BOM is what makes it run.
-    fs.writeFileSync(scriptPath, '\ufeff' + script, 'utf8');
-    const child = spawn(cmd, ['/c', 'start', '', '/b', ps,
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      // OUTSIDE the folder to be deleted. This one is not cosmetic: this
-      // process runs with its working directory set to the staged folder, so a
-      // helper spawned without an explicit cwd inherits it, and Windows refuses
-      // to remove a directory that is any process's current directory - measured,
-      // it reports "because it is in use" on every one of 120 attempts. Parking
-      // it in %TEMP% itself is what lets the delete actually succeed.
-      cwd: path.dirname(dir),
-    });
-    child.unref();
-    return child.pid;
-  } catch {
-    try { fs.rmSync(scriptPath, { force: true }); } catch { /* best effort */ }
-    return null;
-  }
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(data && data.dirs) ? data.dirs.filter((d) => typeof d === 'string') : [];
+  } catch { return []; }
+}
+
+function writeCleanup(file, dirs) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ dirs }, null, 2), 'utf8');
+    fs.renameSync(tmp, file);
+    return true;
+  } catch { return false; }
+}
+
+/** Add this staged folder to the list the app cleans on its next start. */
+function registerCleanupDir(pendingFile, dir) {
+  const file = cleanupFileFor(pendingFile);
+  if (!file || !ownStagedDir(dir)) return false;
+  const dirs = readCleanup(file);
+  if (!dirs.some((d) => path.resolve(d).toLowerCase() === dir.toLowerCase())) dirs.push(dir);
+  return writeCleanup(file, dirs);
+}
+
+/** Drop the entry once the folder is actually gone. */
+function settleCleanupDir(pendingFile, dir) {
+  const file = cleanupFileFor(pendingFile);
+  if (!file) return;
+  if (fs.existsSync(dir)) return;
+  const dirs = readCleanup(file).filter((d) => path.resolve(d).toLowerCase() !== dir.toLowerCase());
+  if (dirs.length) writeCleanup(file, dirs);
+  else { try { fs.rmSync(file, { force: true }); } catch { /* best effort */ } }
 }
 
 /* ------------------------------------------------------------------ */
@@ -439,24 +417,27 @@ async function runUpdate() {
 }
 
 /*
- * The whole of main() is one try/finally so the %TEMP% copy is removed on every
+ * The whole of main() is one try/finally so the %TEMP% copy is cleaned on every
  * way out of this program: a clean install, an installer that exits non-zero, a
  * relaunch that fails, a refusal before the install ever starts, and a crash.
  *
- * The order matters. The reaper is parked BEFORE any work begins, because it has
- * to exist to clean up after a crash in that work. The in-process attempt runs
- * last and will only get a partial result - this process is still holding its
- * own engine open - but it removes the rest of the folder, and the parked helper
- * finishes the job the moment this process is gone.
+ * The staged folder is written to cleanup.json BEFORE any work begins, because
+ * it has to be there to clean up after a crash in that work. The in-process
+ * attempt runs last and will only get a partial result - this process is still
+ * holding its own engine open - but it removes the rest of the folder, and the
+ * app deletes the folder on its next start the moment this process is gone.
  */
 async function main() {
-  const reaperPid = parkReaper();
-  if (reaperPid) log(`cleanup helper parked (pid ${reaperPid}) for ${SELF_DIR}`);
+  const argv = process.argv.slice(2);
+  const i = argv.indexOf('--pending');
+  const pendingFile = i !== -1 ? argv[i + 1] : null;
+  const registered = registerCleanupDir(pendingFile, SELF_DIR);
   try {
     await runUpdate();
   } finally {
     const how = deleteOwnDirNow();
-    log(`%TEMP% copy cleanup: ${how}${reaperPid ? ' - the parked helper finishes after exit' : ''}`);
+    log(`%TEMP% copy cleanup: ${how}${registered ? ' - the app deletes the rest on its next start' : ''}`);
+    settleCleanupDir(pendingFile, SELF_DIR);
   }
 }
 
