@@ -1,5 +1,5 @@
 @echo off
-REM Stage the installer's file set for CategoryHopper 2.1.0.
+REM Stage the installer's file set for CategoryHopper 2.1.1.
 REM
 REM The portable folder and the installed folder are the same thing: the exe,
 REM the compatibility launcher, the license and the readme. No node_modules, no

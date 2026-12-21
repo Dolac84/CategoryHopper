@@ -1,4 +1,4 @@
-# CategoryHopper 2.1.0 - native launcher, WebView2 window, bundled Node runtime
+# CategoryHopper 2.1.1 - native launcher, WebView2 window, bundled Node runtime
 
 `CategoryHopper.exe` is the app's entry point. It replaces `node server.js`
 without replacing any of the app: the Node code is carried inside the exe and
@@ -115,6 +115,8 @@ so an in-place upgrade finds everything the old build wrote.
 | `CATEGORYHOPPER_PORT` | port, default 4780 |
 | `TCS_DATA_DIR` | data folder, default `<exe folder>\data` |
 | `CATEGORYHOPPER_NO_OPEN=1` | same as `--no-open` |
+| `CATEGORYHOPPER_FORCE_FALLBACK=1` | skip WebView2 and use the Edge window (testing the fallback) |
+| `CATEGORYHOPPER_UI_GONE_MS` | server: ms after the page's presence stream closes before the server stops (default 15000) |
 
 ## Dependencies
 
@@ -141,3 +143,15 @@ The 2.1.0 additions:
   Edge page harness for the Maintenance button and update notice
 - `powershell -File tools/proof-upgrade-keep-data.ps1` - real Inno stand-in
   upgrade over the same folder, and a different-folder install left alone
+
+The 2.1.1 additions:
+
+- `tools/proof-window-close.ps1` - boots the built exe on a test port on its own
+  desktop (nothing appears on Dolac's screen), closes the window, and checks the
+  launcher, the Node child and the port are gone; repeats for the Edge fallback
+  and for killing the launcher directly
+- `tools/proof-stale-upgrade.ps1` - plants a running CategoryHopper.exe +
+  node.exe in a stand-in install folder and installs over it with a stand-in
+  AppId; checks both are ended and the install completes
+- `tools/proof-presence.mjs` - launcher-owned server stops after the page's
+  presence stream goes away, and a hand-run server is never touched

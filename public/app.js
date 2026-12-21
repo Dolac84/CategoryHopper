@@ -1256,6 +1256,12 @@ pollTimer = setInterval(() => {
   if (document.visibilityState === 'visible') refresh();
 }, 2000);
 
+// Tell the launcher-owned server this window is still open. The stream stays
+// up while the page is alive (also minimized); closing the window ends it and
+// the server stops itself shortly after. EventSource reconnects on its own,
+// so a reload never looks like a closed window.
+const presenceSource = new EventSource('/api/presence');
+
 // Update housekeeping: report a just-finished install first, then run the
 // launch check only when the user's own switch is on.
 (async () => {
