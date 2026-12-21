@@ -94,7 +94,7 @@ async function exportOldPublic() {
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.webmanifest': 'application/manifest+json; charset=utf-8',
-  '.png': 'image/png', '.ico': 'image/x-icon',
+  '.png': 'image/png', '.ico': 'image/x-icon', '.svg': 'image/svg+xml',
 };
 const seen = [];
 let serveDir = OLD_DIR;
@@ -200,6 +200,7 @@ try {
     const t = document.querySelector('header .title');
     const m = document.querySelector('header .mark');
     const img = m.querySelector('img');
+    for (let i = 0; i < 80 && !(img.complete && img.naturalWidth > 0); i++) await new Promise((r) => setTimeout(r, 50));
     const box = m.getBoundingClientRect();
     const hb = document.querySelector('header').getBoundingClientRect();
     return {
@@ -208,6 +209,8 @@ try {
       markW: Math.round(box.width), markH: Math.round(box.height), headerH: Math.round(hb.height),
       filter: getComputedStyle(img).filter,
       markSrc: img.getAttribute('src') || '',
+      markNatural: img.naturalWidth + 'x' + img.naturalHeight,
+      markComplete: img.complete,
       script: (document.querySelector('script[src*="app.js"]') || {}).getAttribute ? document.querySelector('script[src*="app.js"]').getAttribute('src') : null,
       link: document.querySelector('link[rel="stylesheet"]').getAttribute('href'),
     };
@@ -224,8 +227,9 @@ try {
   ok('first load has the 40 px SVG mascot mark from the new stylesheet',
     first.markW >= 38 && first.markW <= 44 && first.markH >= 38 && first.markH <= 44
       && first.markH <= first.headerH && first.headerH === 50
-      && /^\/icons\/mark\.svg\?v=/.test(first.markSrc),
-    JSON.stringify({ mark: first.markW + 'x' + first.markH, headerH: first.headerH, src: first.markSrc }));
+      && /^\/icons\/mark\.svg\?v=/.test(first.markSrc)
+      && first.markNatural === '256x256' && first.markComplete === true,
+    JSON.stringify({ mark: first.markW + 'x' + first.markH, headerH: first.headerH, src: first.markSrc, natural: first.markNatural }));
 
   // the two live behaviours Dolac reported, on the DOM that actually loaded
   const clickMark = (n) => evaluate(`(() => { const m = document.getElementById('mark'); for (let i = 0; i < ${n}; i++) m.click(); return 0; })()`);
