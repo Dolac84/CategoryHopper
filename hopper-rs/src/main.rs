@@ -1,5 +1,5 @@
 // ===========================================================================
-// CategoryHopper 2.0.0 — the native entry point
+// CategoryHopper 2.1.0 — the native entry point
 // ===========================================================================
 //
 // This exe replaces `node server.js`. It carries, inside itself:
@@ -20,9 +20,10 @@
 //
 // What Rust does and what Node does:
 //
-//   Rust  unpacking, single-instance check, port wait, browser launch,
+//   Rust  unpacking, single-instance check, port wait, the WebView2 app window,
 //         child supervision, and a kill-on-close job object so the server can
-//         never outlive this exe.
+//         never outlive this exe. If WebView2 is unavailable, the old Edge
+//         --app window is the fallback.
 //   Node  the entire app: routes, Twitch PKCE, Helix, Steam index, watcher,
 //         token file, logging. Byte for byte the 1.2.0 code.
 //
@@ -49,7 +50,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::window::{Icon, WindowBuilder};
+use wry::WebViewBuilder;
+
 const APP_NAME: &str = "CategoryHopper";
+const WINDOW_TITLE: &str = "CategoryHopper";
+const WINDOW_ICON_RGBA: &[u8] = include_bytes!("../icon-256.rgba");
+const WINDOW_ICON_SIZE: u32 = 256;
+
+enum UserEvent {
+    ServerExited,
+}
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_PORT: u16 = 4780;
 
@@ -301,8 +315,8 @@ fn wait_for_port(port: u16, limit: Duration) -> bool {
     false
 }
 
-/// Open the app as its own window in Edge, exactly as 1.2.0's start.bat did.
-/// Never Chrome. A missing Edge is not fatal: the server is already up.
+/// The fallback: open the app as its own Edge window, as 2.0.0 did.
+/// Never Chrome. Only used when WebView2 cannot be created on this machine.
 fn open_app_window(port: u16) {
     let url = format!("http://localhost:{port}/");
     let spawned = Command::new("msedge.exe")
@@ -318,6 +332,90 @@ fn open_app_window(port: u16) {
         .args(["/c", "start", "", &url])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
+}
+
+/// Own the app window with WebView2. No browser toolbar, no tabs, no address
+/// bar: the exe owns a native window whose only content is the local UI.
+///
+/// The event loop also supervises the Node child. Closing the window ends this
+/// process and its kill-on-close job ends the server; if the server dies first,
+/// the monitor thread posts an event and the window closes with it.
+fn run_webview(
+    port: u16,
+    child: Option<Child>,
+    data: &Path,
+) -> Result<(), (Option<Child>, String)> {
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let icon = match Icon::from_rgba(WINDOW_ICON_RGBA.to_vec(), WINDOW_ICON_SIZE, WINDOW_ICON_SIZE) {
+        Ok(i) => i,
+        Err(e) => return Err((child, format!("window icon: {e}"))),
+    };
+    let window = match WindowBuilder::new()
+        .with_title(WINDOW_TITLE)
+        .with_inner_size(LogicalSize::new(1120.0, 860.0))
+        .with_min_inner_size(LogicalSize::new(720.0, 520.0))
+        .with_window_icon(Some(icon))
+        .build(&event_loop)
+    {
+        Ok(w) => w,
+        Err(e) => return Err((child, format!("native window: {e}"))),
+    };
+
+    let url = format!("http://localhost:{port}/");
+    let _webview = match WebViewBuilder::new()
+        .with_url(&url)
+        // Twitch's consent page opens as a popup from the page. Allowing a
+        // WebView2 child window keeps that flow working without browser chrome.
+        .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Allow)
+        .build(&window)
+    {
+        Ok(w) => w,
+        Err(e) => return Err((child, format!("WebView2: {e}"))),
+    };
+
+    log_line(data, &format!("WebView2 window owns {url}"));
+    if let Some(mut c) = child {
+        std::thread::spawn(move || {
+            let _ = c.wait();
+            let _ = proxy.send_event(UserEvent::ServerExited);
+        });
+    }
+
+    // `run` never returns; keeping `window` and `webview` in this scope keeps
+    // them alive for the life of the loop.
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::ServerExited) => {
+                *control_flow = ControlFlow::Exit;
+            }
+            _ => {}
+        }
+    })
+}
+
+/// Try the owned WebView2 window, then fall back to Edge --app. On success the
+/// returned Option is None (the window ran and closed); on fallback it carries
+/// the still-running Node child so main can wait for it as before.
+fn open_app(port: u16, child: Option<Child>, data: &Path) -> Option<Child> {
+    match run_webview(port, child, data) {
+        Ok(()) => None,
+        Err((child, why)) => {
+            log_line(
+                data,
+                &format!("WebView2 window unavailable ({why}); falling back to Edge --app"),
+            );
+            open_app_window(port);
+            child
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -349,7 +447,9 @@ fn main() {
     if port_answers(port) {
         log_line(&data, &format!("{APP_NAME} {VERSION}: already serving on port {port}"));
         if !no_open && !one_shot {
-            open_app_window(port);
+            if let Some(mut c) = open_app(port, None, &data) {
+                let _ = c.wait();
+            }
         }
         return;
     }
@@ -399,6 +499,7 @@ fn main() {
         .current_dir(&app)
         .env("TCS_DATA_DIR", &data)
         .env("CATEGORYHOPPER_LAUNCHER", "1")
+        .env("CATEGORYHOPPER_INSTALL_DIR", &root)
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
@@ -447,10 +548,13 @@ fn main() {
     }
 
     if !no_open {
-        open_app_window(port);
+        if let Some(mut c) = open_app(port, Some(child), &data) {
+            // WebView2 unavailable: Edge --app is showing the UI, so keep
+            // supervising the server exactly as before.
+            let _ = c.wait();
+        }
+    } else {
+        // --no-open: no window, just supervise the server until it stops.
+        let _ = child.wait();
     }
-
-    // Supervise: when the server stops for any reason, so does this exe. If
-    // this exe is killed first, the job object takes the server with it.
-    let _ = child.wait();
 }

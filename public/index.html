@@ -6,6 +6,8 @@
 <title>CategoryHopper</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#000000">
+<link rel="icon" href="/icons/icon.ico" sizes="any" type="image/x-icon">
+<link rel="icon" href="/icons/icon-48.png" sizes="48x48" type="image/png">
 <link rel="icon" href="/icons/icon-192.png" sizes="192x192" type="image/png">
 <link rel="apple-touch-icon" href="/icons/icon-192.png">
 <link rel="stylesheet" href="/styles.css">
@@ -130,6 +132,41 @@
     <p class="note" id="errLine"></p>
   </section>
 
+  <!-- ------------------------------------------------ 7. maintenance -->
+  <section class="block" id="maintenanceBlock">
+    <h2>maintenance</h2>
+    <p class="lede">
+      update checks and the two automatic switches. nothing downloads or installs
+      until you press <b>update now</b> on the notice.
+    </p>
+    <div class="row">
+      <button id="updateLaunch" class="switch" type="button" role="switch" aria-checked="true">
+        <span class="knob"></span>
+        <span id="updateLaunchWord">on</span>
+      </button>
+      <span class="note">check on launch</span>
+    </div>
+    <div class="row">
+      <button id="updateDaily" class="switch" type="button" role="switch" aria-checked="true">
+        <span class="knob"></span>
+        <span id="updateDailyWord">on</span>
+      </button>
+      <span class="note">check daily in the background</span>
+    </div>
+    <p class="fine" id="updateSwitchNote">
+      checks when the app opens, and again 24 hours after the last check while it is left open.
+    </p>
+    <div class="row">
+      <button id="btnUpdateCheck" type="button">check for update</button>
+      <span class="note" id="updateStatus" aria-live="polite"></span>
+    </div>
+    <p class="fine">
+      the manual check asks GitHub now, whatever the switches say. a failed check is
+      never shown as up to date; each failure says what stopped it. checks are
+      unauthenticated and rate-limited, so rapid relaunches share a 90 s floor.
+    </p>
+  </section>
+
 </main>
 
 <main id="panel-console" role="tabpanel" hidden>
@@ -151,6 +188,25 @@
 <footer>
   <span id="foot"></span>
 </footer>
+
+<!-- Update notice: a corner card, not a modal. It never takes focus and never
+     appears unless the server actually found a newer release. -->
+<div id="updatePop" class="updatePop" hidden role="status" aria-live="polite">
+  <div class="updateCard">
+    <button id="updateDismiss" class="updateClose" type="button" aria-label="dismiss the update notice" title="dismiss until next launch">×</button>
+    <h3 id="updatePopTitle">a newer CategoryHopper exists</h3>
+    <p class="updateVersionLine" id="updatePopVersionLine">
+      version <b id="updatePopVersion">–</b> is out; you are running <span id="updatePopCurrent">–</span>.
+    </p>
+    <p class="note" id="updatePopText" hidden></p>
+    <p class="fine" id="updatePopNote" hidden></p>
+    <p class="fine updateLog" id="updatePopLog" hidden></p>
+    <div class="row">
+      <button id="btnUpdateApply" class="primary" type="button" hidden>update now</button>
+      <a id="updatePopLink" href="#" target="_blank" rel="noopener noreferrer">open the release page</a>
+    </div>
+  </div>
+</div>
 
 <script src="/app.js"></script>
 </body>

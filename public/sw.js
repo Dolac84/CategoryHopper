@@ -10,7 +10,7 @@
  *     must say "server not running", not open a frozen copy of yesterday
  */
 
-const VERSION = 'v2.0.0';
+const VERSION = 'v2.1.0';
 const SHELL_CACHE = 'categoryhopper-shell-' + VERSION;
 
 const SHELL = [
@@ -20,6 +20,8 @@ const SHELL = [
   '/styles.css',
   '/offline.html',
   '/manifest.webmanifest',
+  '/icons/icon.ico',
+  '/icons/icon-48.png',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/maskable-192.png',

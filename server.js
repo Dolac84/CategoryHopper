@@ -42,9 +42,21 @@ const steamLibrary = require('./steam-library');
 const watcherModule = require('./watcher');
 const nameMatch = require('./name-match');
 const resolvePlan = require('./resolve-plan');
+const updateCheck = require('./update-check');
+const updater = require('./updater');
 
 const APP_NAME = 'CategoryHopper';
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
+
+// In the packaged app the launcher owns CategoryHopper.exe and unpacks this app
+// into <installDir>\runtime\app. The launcher passes the install folder, so an
+// in-place update targets the exe's own folder (and /DIR= is never guessed).
+// Running `node server.js` straight from the repo is its own install dir.
+const ROOT = __dirname;
+const LAUNCHED_BY_EXE = process.env.CATEGORYHOPPER_LAUNCHER === '1';
+const INSTALL_DIR = process.env.CATEGORYHOPPER_INSTALL_DIR
+  ? path.resolve(process.env.CATEGORYHOPPER_INSTALL_DIR)
+  : (LAUNCHED_BY_EXE ? path.dirname(ROOT) : ROOT);
 
 // The registered redirect lives on this port and no other. Twitch's console
 // matches it byte for byte, and the shipped client ID is registered against
@@ -52,7 +64,6 @@ const VERSION = '2.0.0';
 const PORT = Number(process.env.CATEGORYHOPPER_PORT || 4780);
 const REDIRECT_URI = DEFAULT_REDIRECT_URI;
 
-const ROOT = __dirname;
 const DATA_DIR = process.env.TCS_DATA_DIR || path.join(ROOT, 'data');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const MAP_FILE = path.join(DATA_DIR, 'category-map.json');
@@ -92,7 +103,12 @@ const state = {
   lastError: null,
   started: false,
   restoredFromDisk: false,
-  settings: { defaultCategory: 'gamesDemos', watchOn: false },
+  settings: {
+    defaultCategory: 'gamesDemos',
+    watchOn: false,
+    update: { checkOnLaunch: true, checkDaily: true },
+    updateLastCheckAt: 0,
+  },
   resolvedFallbacks: {},
   // appids whose picture address this server has already worked out (any tier),
   // including the content-hashed ones the page cannot compute for itself.
@@ -155,6 +171,14 @@ async function loadSettings() {
     // but it is honoured only at boot: the app never arms itself silently on a
     // first run, because the default for a fresh install is off.
     if (raw && typeof raw.watchOn === 'boolean') state.settings.watchOn = raw.watchOn;
+    // The two update-check switches default ON, as in RNGesus. A value that is
+    // not a boolean is ignored rather than coerced, so a hand-edited file
+    // cannot invent a third state.
+    const u = raw && typeof raw.update === 'object' && raw.update ? raw.update : {};
+    if (typeof u.checkOnLaunch === 'boolean') state.settings.update.checkOnLaunch = u.checkOnLaunch;
+    if (typeof u.checkDaily === 'boolean') state.settings.update.checkDaily = u.checkDaily;
+    const last = Number(raw && raw.updateLastCheckAt);
+    state.settings.updateLastCheckAt = Number.isFinite(last) && last > 0 ? last : 0;
   } catch {
     /* first run: the defaults stand */
   }
@@ -545,6 +569,92 @@ async function resolveFallbacks() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Update checks and the server-side 24 h timer                        */
+/* ------------------------------------------------------------------ */
+
+const UPDATE_DEFAULTS = Object.freeze({ checkOnLaunch: true, checkDaily: true });
+const UPDATE_INTERVAL_MS = (() => {
+  const raw = process.env.CH_UPDATE_INTERVAL_MS;
+  if (raw === undefined || raw === '') return 24 * 60 * 60 * 1000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : 24 * 60 * 60 * 1000;
+})();
+// Wake at most once a minute, and often enough to hit the period promptly when
+// a harness shortens it to seconds.
+const UPDATE_TICK_MS = Math.max(50, Math.min(60 * 1000, Math.floor(UPDATE_INTERVAL_MS / 4)));
+
+let updateTimer = null;
+let updateCheckInFlight = false;
+let updateOutcome = null;
+let lastTimerAnswer = null;
+
+/** The exact public shape of a check answer; never carries internal details. */
+function sanitizeUpdateAnswer(answer) {
+  if (!answer || typeof answer !== 'object') return null;
+  return {
+    current: answer.current || VERSION,
+    latest: answer.latest || null,
+    available: Boolean(answer.available),
+    url: answer.url || null,
+    reason: answer.reason || null,
+    assetUrl: answer.assetUrl || null,
+    assetName: answer.assetName || null,
+    assetSize: answer.assetSize || null,
+    assetSha256: answer.assetSha256 || null,
+    assetSha256Reason: answer.assetSha256Reason || null,
+    reused: Boolean(answer.reused || answer.skipped),
+    reusedAgoMs: Number.isFinite(answer.reusedAgoMs) ? answer.reusedAgoMs
+      : (Number.isFinite(answer.skippedAgoMs) ? answer.skippedAgoMs : null),
+  };
+}
+
+/**
+ * One tick of the 24 h timer. Never installs anything: the Update button is the
+ * only thing that does. A successful request starts the day clock; a reused
+ * floor/window answer keeps the wall-clock time of the real check.
+ */
+async function updateTimerTick({ force = false } = {}) {
+  if (!state.settings.update.checkDaily && !force) return null;
+  if (updateCheckInFlight) return null;
+  const now = Date.now();
+  const last = Number(state.settings.updateLastCheckAt) || 0;
+  if (!force && last && now - last < UPDATE_INTERVAL_MS) return null;
+
+  updateCheckInFlight = true;
+  try {
+    const answer = await updateCheck.checkForUpdate({ current: VERSION, fresh: true });
+    if (!answer.cached) {
+      state.settings.updateLastCheckAt = answer.skipped
+        ? Date.now() - Math.max(0, Number(answer.skippedAgoMs) || 0)
+        : Date.now();
+      await saveSettings();
+    }
+    lastTimerAnswer = { at: Date.now(), trigger: 'timer', answer: sanitizeUpdateAnswer(answer) };
+    console.log('[update] timer: ' + (answer.reason
+      ? 'no verdict (' + answer.reason + ')'
+      : 'latest ' + answer.latest + (answer.available ? ' - update available' : ' - up to date')));
+    return answer;
+  } catch (err) {
+    console.log('[update] timer threw (' + (err && err.message ? err.message : 'error') + ')');
+    return null;
+  } finally {
+    updateCheckInFlight = false;
+  }
+}
+
+/** (Re)arm the timer from the current switch. Off means no interval exists. */
+function armUpdateTimer() {
+  if (updateTimer) { clearInterval(updateTimer); updateTimer = null; }
+  if (!state.settings.update.checkDaily) {
+    console.log('[update] daily background check: off');
+    return;
+  }
+  updateTimer = setInterval(() => { void updateTimerTick(); }, UPDATE_TICK_MS);
+  if (updateTimer.unref) updateTimer.unref();
+  console.log('[update] daily background check: on (every ' + Math.round(UPDATE_INTERVAL_MS / 1000) + 's)');
+}
+
+/* ------------------------------------------------------------------ */
 /* The watcher                                                         */
 /* ------------------------------------------------------------------ */
 
@@ -611,6 +721,17 @@ async function startCore() {
   await fs.mkdir(DATA_DIR, { recursive: true });
   state.map = await categoryMap.load(MAP_FILE);
 
+  // The previous update attempt's verdict, decided once at boot. The page asks
+  // GET /api/update/pending for it; null means "nothing was pending".
+  updateOutcome = await updater.reconcilePending({
+    dataDir: DATA_DIR,
+    installDir: INSTALL_DIR,
+    appDir: ROOT,
+    currentVersion: VERSION,
+    log: (m) => console.log(m),
+  });
+  if (updateOutcome) console.log('[update] previous attempt: ' + updateOutcome.status);
+
   // THE CLIENT. Still PKCE against the shipped public client id: there is no
   // secret, here or anywhere. What changed in 1.2.0 is where the refresh token
   // lives — an encrypted file on this PC, so a restart does not need a click.
@@ -633,6 +754,10 @@ async function startCore() {
   if (state.settings.watchOn) {
     console.log('[watcher] the toggle was on last time; it arms again once Twitch is authorized');
   }
+
+  // The 24 h timer is server-owned so a page reload cannot reset it. A page
+  // still performs the launch check at boot when "Check on launch" is on.
+  armUpdateTimer();
 }
 
 /**
@@ -782,14 +907,14 @@ async function handle(req, res) {
       const html = await fs.readFile(path.join(ROOT, 'public', 'offline.html'), 'utf8');
       return text(res, 200, html);
     }
-    if (p.startsWith('/icons/') && req.method === 'GET' && /^\/icons\/[\w.-]+\.png$/.test(p)) {
+    if (p.startsWith('/icons/') && req.method === 'GET' && /^\/icons\/[\w.-]+\.(png|ico)$/.test(p)) {
       // Only the icons the app ships, by exact name: no path traversal, no
       // arbitrary file reads dressed up as a picture request.
       const f = path.join(ROOT, 'public', 'icons', path.basename(p));
       try {
         const img = await fs.readFile(f);
         res.writeHead(200, {
-          'Content-Type': 'image/png',
+          'Content-Type': /\.ico$/i.test(p) ? 'image/x-icon' : 'image/png',
           'Cache-Control': 'public, max-age=86400',
           'Content-Length': img.length,
         });
@@ -922,6 +1047,12 @@ async function handle(req, res) {
       return json(res, 200, {
         ok: true,
         app: { name: APP_NAME, version: VERSION },
+        update: {
+          checkOnLaunch: Boolean(state.settings.update.checkOnLaunch),
+          checkDaily: Boolean(state.settings.update.checkDaily),
+          updateLastCheckAt: state.settings.updateLastCheckAt || null,
+          timer: lastTimerAnswer,
+        },
         linked: Boolean(status.linked),
         login: status.login || null,
         usingShippedApp: Boolean(status.usingShippedApp),
@@ -964,6 +1095,115 @@ async function handle(req, res) {
         tokenInMemoryOnly: false,
         tokenStorage: 'encrypted refresh token on this PC; access token in memory',
       });
+    }
+
+    /* ---- update switches (server-owned, as in RNGesus) --------- */
+    if (p === '/api/settings' && req.method === 'GET') {
+      return json(res, 200, {
+        ok: true,
+        update: { ...state.settings.update },
+        defaults: { ...UPDATE_DEFAULTS },
+        updateLastCheckAt: state.settings.updateLastCheckAt || null,
+        updateIntervalMs: UPDATE_INTERVAL_MS,
+      });
+    }
+    if (p === '/api/settings' && req.method === 'POST') {
+      const body = await readBody(req);
+      const patch = body && typeof body.update === 'object' && body.update ? body.update : null;
+      if (!patch) {
+        return json(res, 400, { ok: false, error: 'body must be { update: { checkOnLaunch?, checkDaily? } }' });
+      }
+      for (const k of ['checkOnLaunch', 'checkDaily']) {
+        if (k in patch && typeof patch[k] !== 'boolean') {
+          return json(res, 400, { ok: false, error: k + ' must be true or false' });
+        }
+      }
+      const before = { ...state.settings.update };
+      if ('checkOnLaunch' in patch) state.settings.update.checkOnLaunch = patch.checkOnLaunch;
+      if ('checkDaily' in patch) state.settings.update.checkDaily = patch.checkDaily;
+      const saved = await saveSettings();
+      if (!saved.ok) {
+        state.settings.update = before;
+        armUpdateTimer();
+        return json(res, 500, { ok: false, error: saved.error });
+      }
+      armUpdateTimer();
+      return json(res, 200, {
+        ok: true,
+        update: { ...state.settings.update },
+        updateLastCheckAt: state.settings.updateLastCheckAt || null,
+      });
+    }
+
+    /* ---- update checks ----------------------------------------- */
+    if (p === '/api/update/check' && req.method === 'GET') {
+      // force=1: manual button, skip memo + floor + launch window.
+      // fresh=1: automatic launch/timer check, skip memo but keep floor/window.
+      const force = url.searchParams.get('force') === '1';
+      const fresh = url.searchParams.get('fresh') === '1';
+      try {
+        const answer = await updateCheck.checkForUpdate({ current: VERSION, force, fresh });
+        if (!answer.cached) {
+          state.settings.updateLastCheckAt = Date.now();
+          void saveSettings();
+        }
+        return json(res, 200, sanitizeUpdateAnswer(answer));
+      } catch (err) {
+        console.log('[update] check threw (' + (err && err.stack ? String(err.stack).split('\n').slice(0, 4).join(' | ') : 'error') + ')');
+        return json(res, 200, {
+          current: VERSION, latest: null, available: false, url: null,
+          reason: 'github-error', assetUrl: null, assetName: null,
+          assetSize: null, assetSha256: null, assetSha256Reason: null,
+          reused: false, reusedAgoMs: null,
+        });
+      }
+    }
+
+    if (p === '/api/update/pending' && req.method === 'GET') {
+      return json(res, 200, { outcome: updateOutcome });
+    }
+
+    /* ---- apply the update the check found ---------------------- */
+    if (p === '/api/update/apply' && req.method === 'POST') {
+      let prepared;
+      try {
+        const check = await updateCheck.checkForUpdate({ current: VERSION });
+        prepared = await updater.prepareUpdate({
+          dataDir: DATA_DIR,
+          installDir: INSTALL_DIR,
+          appDir: ROOT,
+          currentVersion: VERSION,
+          check,
+          log: (m) => console.log(m),
+        });
+      } catch (err) {
+        console.log('[update] apply threw (' + (err && err.message ? err.message : 'error') + ')');
+        return json(res, 500, { ok: false, reason: 'internal-error' });
+      }
+      if (!prepared.ok) return json(res, prepared.code, prepared.body);
+
+      let run;
+      let staged = null;
+      try {
+        staged = await updater.stageUpdaterStub();
+        run = await updater.spawnUpdater({
+          dataDir: DATA_DIR,
+          stub: staged.stub,
+          engine: staged.engine,
+          log: (m) => console.log(m),
+        });
+        console.log(`[update] handoff: updater pid ${run.pid}, log ${run.logPath}`);
+      } catch (err) {
+        console.log('[update] could not start the updater (' + (err && err.message ? err.message : 'error') + ')');
+        if (staged) await updater.discardStaged(staged);
+        await updater.clearPending(DATA_DIR);
+        return json(res, 500, { ok: false, reason: 'updater-not-started' });
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ...prepared.body, updaterPid: run.pid }));
+      setTimeout(() => { shutdown('handing off to the updater'); }, 400);
+      return;
     }
 
     /* ---- the settings the page can change ---------------------- */
@@ -1175,6 +1415,19 @@ function pageResult(title, body) {
  * which a port that can change a broadcast must never do.
  */
 const LOOPBACK_HOSTS = ['127.0.0.1', '::1'];
+const httpServers = [];
+
+/** Stop the watcher, close the listeners and exit cleanly. */
+function shutdown(reason) {
+  console.log('[exit] ' + (reason || 'shutting down') + '; tokens discarded');
+  if (updateTimer) { clearInterval(updateTimer); updateTimer = null; }
+  if (state.watcher) {
+    try { state.watcher.stop(); } catch { /* already stopped */ }
+    state.watcher = null;
+  }
+  for (const sv of httpServers) { try { sv.close(); } catch { /* already closed */ } }
+  process.exit(0);
+}
 
 function listenOn(server, host) {
   return new Promise((resolve, reject) => {
@@ -1190,11 +1443,13 @@ function listenOn(server, host) {
 (async () => {
   await startCore();
 
-  const servers = LOOPBACK_HOSTS.map(() => http.createServer((req, res) => { handle(req, res); }));
+  for (let i = 0; i < LOOPBACK_HOSTS.length; i++) {
+    httpServers.push(http.createServer((req, res) => { handle(req, res); }));
+  }
   const bound = [];
   for (let i = 0; i < LOOPBACK_HOSTS.length; i++) {
     try {
-      await listenOn(servers[i], LOOPBACK_HOSTS[i]);
+      await listenOn(httpServers[i], LOOPBACK_HOSTS[i]);
       bound.push(LOOPBACK_HOSTS[i]);
     } catch (err) {
       console.log('[listen] ' + LOOPBACK_HOSTS[i] + ':' + PORT + ' refused (' + (err.code || err.message) + ')');
@@ -1218,12 +1473,7 @@ function listenOn(server, host) {
   if (bound.length) startIndexScan().catch((e) => console.log('[steam] scan failed: ' + errText(e)));
 
   for (const sig of ['SIGINT', 'SIGTERM']) {
-    process.on(sig, () => {
-      // Nothing to flush: the tokens are heap objects and they die with us.
-      for (const sv of servers) { try { sv.close(); } catch { /* already closed */ } }
-      console.log('[exit] tokens discarded');
-      process.exit(0);
-    });
+    process.on(sig, () => { shutdown(sig); });
   }
 })().catch((err) => {
   console.error('Failed to start: ' + errText(err));

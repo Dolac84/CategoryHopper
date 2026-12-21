@@ -94,7 +94,13 @@ async function refresh() {
     if (!body || !body.ok) return false;
     state = body;
     document.body.classList.remove('offline');
+    if (body.update && typeof body.update === 'object') {
+      if (typeof body.update.checkOnLaunch === 'boolean') updatePrefs.checkOnLaunch = body.update.checkOnLaunch;
+      if (typeof body.update.checkDaily === 'boolean') updatePrefs.checkDaily = body.update.checkDaily;
+      paintUpdateSwitches();
+    }
     paint();
+    consumeUpdateTimer();
     return true;
   } catch {
     // The server is not answering. Say it, rather than showing a stale screen
@@ -728,6 +734,481 @@ $('conPing').addEventListener('click', async () => {
 });
 
 /* ------------------------------------------------------------------ */
+/* updates: switches, manual check, notice, apply                      */
+/* ------------------------------------------------------------------ */
+
+// Same rule as RNGesus: a failed check is never rendered as "up to date".
+// A result with a `reason` is its own state and says what stopped it.
+const UPDATE_REASON_TEXT = {
+  'github-unreachable': 'GitHub could not be reached at all, so this machine has no route to it right now.',
+  'github-timeout': 'GitHub did not answer in time, which usually means a slow or flaky connection.',
+  'rate-limited': 'GitHub is rate-limiting this machine. It allows 60 unauthenticated checks an hour; wait a few minutes.',
+  'no-release': 'the repository has no published release to compare against.',
+  'github-error': 'GitHub answered, but with an error rather than a release.',
+  'bad-response': 'GitHub answered with something that is not a release.',
+  'version-unparseable': 'this build\'s own version number could not be read, so there is nothing to compare a release against.',
+};
+
+const updatePrefs = { checkOnLaunch: true, checkDaily: true };
+const updateState = {
+  status: 'idle',
+  current: null,
+  latest: null,
+  reason: null,
+  reused: false,
+  reusedAgoMs: null,
+  at: null,
+  answer: null,
+};
+let shownTimerAt = 0;
+const UPDATE_DISMISS_KEY = 'categoryhopper.updateDismissed';
+const UPDATE_TOLD_KEY = 'categoryhopper.updateOutcomeTold';
+
+function runningVersion() {
+  return state && state.app && state.app.version ? String(state.app.version) : null;
+}
+
+function isHttpUrl(v) {
+  return typeof v === 'string' && /^https?:\/\//i.test(v);
+}
+
+function ageText(ms) {
+  const secs = Math.max(1, Math.round((Number(ms) || 0) / 1000));
+  return secs < 90 ? secs + ' s' : Math.round(secs / 60) + ' min';
+}
+
+function paintUpdateSwitches() {
+  const rows = [
+    ['updateLaunch', 'updateLaunchWord', 'checkOnLaunch'],
+    ['updateDaily', 'updateDailyWord', 'checkDaily'],
+  ];
+  for (const [id, wordId, key] of rows) {
+    const el = $(id);
+    if (el) el.setAttribute('aria-checked', updatePrefs[key] ? 'true' : 'false');
+    const word = $(wordId);
+    if (word) word.textContent = updatePrefs[key] ? 'on' : 'off';
+  }
+  const note = $('updateSwitchNote');
+  if (!note) return;
+  const l = updatePrefs.checkOnLaunch;
+  const d = updatePrefs.checkDaily;
+  note.textContent = l && d
+    ? 'checks when the app opens, and again 24 hours after the last check while it is left open.'
+    : l ? 'checks when the app opens. no timer check while it stays open.'
+      : d ? 'no check on launch. an app left open checks 24 hours after the last check.'
+        : 'no automatic checks. "check for update" is the only route.';
+}
+
+async function loadUpdatePrefs() {
+  try {
+    const res = await fetch('/api/settings', { cache: 'no-store' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.update && typeof data.update === 'object') {
+        if (typeof data.update.checkOnLaunch === 'boolean') updatePrefs.checkOnLaunch = data.update.checkOnLaunch;
+        if (typeof data.update.checkDaily === 'boolean') updatePrefs.checkDaily = data.update.checkDaily;
+      }
+    }
+  } catch { /* server gone: defaults describe a normal install */ }
+  paintUpdateSwitches();
+  return updatePrefs;
+}
+
+async function saveUpdatePrefs(patch) {
+  const before = { ...updatePrefs };
+  Object.assign(updatePrefs, patch);
+  paintUpdateSwitches();
+  let ok = false;
+  let data = null;
+  try {
+    const res = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ update: patch }),
+    });
+    data = await res.json().catch(() => null);
+    ok = res.ok && data && data.ok === true;
+  } catch { ok = false; }
+  if (!ok) {
+    updatePrefs.checkOnLaunch = before.checkOnLaunch;
+    updatePrefs.checkDaily = before.checkDaily;
+    paintUpdateSwitches();
+    const st = $('updateStatus');
+    if (st) {
+      st.textContent = 'that setting could not be saved. it is still '
+        + (before.checkOnLaunch ? 'checking on launch' : 'not checking on launch')
+        + ' and ' + (before.checkDaily ? 'checking daily' : 'not checking daily') + '.';
+      st.className = 'note warn';
+    }
+    return false;
+  }
+  if (data && data.update) {
+    updatePrefs.checkOnLaunch = Boolean(data.update.checkOnLaunch);
+    updatePrefs.checkDaily = Boolean(data.update.checkDaily);
+    paintUpdateSwitches();
+  }
+  if (patch.checkOnLaunch === true && before.checkOnLaunch === false) {
+    void checkForUpdate({ trigger: 'launch' });
+  }
+  return true;
+}
+
+function paintUpdateState() {
+  const el = $('updateStatus');
+  if (!el) return;
+  const s = updateState;
+  const reuse = s.reused ? ' (reuses the check from ' + ageText(s.reusedAgoMs) + ' ago.)' : '';
+  el.className = 'note';
+  if (s.status === 'checking') {
+    el.textContent = 'checking for an update…';
+  } else if (s.status === 'uptodate') {
+    el.className = 'note';
+    el.textContent = 'up to date: you are running ' + (s.current || 'this build')
+      + ', and ' + (s.latest || s.current || 'that release') + ' is the newest release.' + reuse;
+  } else if (s.status === 'available') {
+    el.className = 'note';
+    el.textContent = 'update available: ' + (s.current || 'this build') + ' → ' + s.latest
+      + '. use "update now" on the notice, or open the release page.' + reuse;
+  } else if (s.status === 'failed') {
+    el.className = 'note warn';
+    const why = UPDATE_REASON_TEXT[s.reason] || ('(' + (s.reason || 'unknown reason') + ')');
+    el.textContent = 'could not complete the update check. ' + why
+      + ' you are running ' + (s.current || 'this build')
+      + '. this check did not confirm whether a newer release exists, so it says nothing either way about being current.';
+  } else {
+    el.className = 'note';
+    el.textContent = 'automatic update checks are off. "check for update" asks GitHub now.';
+  }
+}
+
+/** Turn a server answer into the page's state. A reason always wins. */
+function resultFromAnswer(answer) {
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer)) {
+    return { status: 'failed', reason: 'bad-response', current: runningVersion() };
+  }
+  const current = answer.current || runningVersion() || null;
+  if (answer.reason) return { status: 'failed', reason: String(answer.reason), current, answer };
+  if (typeof answer.latest !== 'string' || !answer.latest) {
+    return { status: 'failed', reason: 'bad-response', current, answer };
+  }
+  return {
+    status: answer.available ? 'available' : 'uptodate',
+    current,
+    latest: answer.latest,
+    reason: null,
+    reused: Boolean(answer.reused),
+    reusedAgoMs: Number.isFinite(answer.reusedAgoMs) ? answer.reusedAgoMs : null,
+    answer,
+  };
+}
+
+async function fetchUpdateState({ force = false, fresh = false } = {}) {
+  const query = force ? '?force=1' : (fresh ? '?fresh=1' : '');
+  try {
+    const res = await fetch('/api/update/check' + query, { cache: 'no-store' });
+    if (!res.ok) return { status: 'failed', reason: 'github-error', current: runningVersion() };
+    return resultFromAnswer(await res.json());
+  } catch {
+    return { status: 'failed', reason: 'github-unreachable', current: runningVersion() };
+  }
+}
+
+function applyUpdateResult(result) {
+  updateState.status = result.status;
+  updateState.current = result.current || runningVersion() || null;
+  updateState.latest = result.latest || null;
+  updateState.reason = result.reason || null;
+  updateState.reused = Boolean(result.reused);
+  updateState.reusedAgoMs = result.reusedAgoMs || null;
+  updateState.at = Date.now();
+  updateState.answer = result.answer || null;
+  if (result.status === 'available') showUpdateNotice(result.answer);
+  paintUpdateState();
+}
+
+async function checkForUpdate({ trigger = 'launch' } = {}) {
+  if (typeof fetch !== 'function' || updateState.status === 'checking') return updateState;
+  if (trigger !== 'manual' && !updatePrefs.checkOnLaunch) {
+    updateState.status = 'idle';
+    paintUpdateState();
+    return updateState;
+  }
+  const force = trigger === 'manual';
+  if (force) {
+    try { sessionStorage.removeItem(UPDATE_DISMISS_KEY); } catch { /* private mode */ }
+  }
+  updateState.status = 'checking';
+  paintUpdateState();
+  const result = await fetchUpdateState({ force, fresh: !force });
+  applyUpdateResult(result);
+  return updateState;
+}
+
+async function runManualUpdateCheck() {
+  const btn = $('btnUpdateCheck');
+  if (!btn || btn.disabled) return;
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'checking…';
+  try {
+    await checkForUpdate({ trigger: 'manual' });
+  } finally {
+    btn.textContent = original;
+    btn.disabled = false;
+  }
+}
+
+function setUpdateNoticeMode() {
+  // Kept simple: the card's own fields and buttons say the mode.
+}
+
+function hideUpdateNoticeFields() {
+  const text = $('updatePopText');
+  if (text) { text.hidden = true; text.textContent = ''; }
+  const note = $('updatePopNote');
+  if (note) { note.hidden = true; note.textContent = ''; }
+  const log = $('updatePopLog');
+  if (log) { log.hidden = true; log.textContent = ''; }
+  const versionLine = $('updatePopVersionLine');
+  if (versionLine) versionLine.hidden = false;
+  const apply = $('btnUpdateApply');
+  if (apply) { apply.hidden = true; apply.disabled = false; apply.textContent = 'update now'; }
+  const link = $('updatePopLink');
+  if (link) link.hidden = false;
+}
+
+function showUpdateNotice(answer) {
+  const pop = $('updatePop');
+  if (!pop || !answer || !answer.available) return;
+  try { if (sessionStorage.getItem(UPDATE_DISMISS_KEY) === '1') return; } catch { /* private mode */ }
+  const assetOk = isHttpUrl(answer.assetUrl);
+  const pageOk = isHttpUrl(answer.url);
+  if (!assetOk && !pageOk) return;
+  hideUpdateNoticeFields();
+
+  const link = $('updatePopLink');
+  if (link) {
+    link.href = assetOk ? answer.assetUrl : answer.url;
+    link.textContent = assetOk ? 'download the installer' : 'open the release page';
+  }
+  const apply = $('btnUpdateApply');
+  if (apply) {
+    apply.hidden = !assetOk;
+    apply.disabled = false;
+    apply.textContent = 'update now';
+    if (assetOk) {
+      apply.dataset.version = answer.latest || '';
+      apply.title = 'download and install version ' + (answer.latest || 'the new build') + ', then restart the app';
+    } else {
+      delete apply.dataset.version;
+      apply.removeAttribute('title');
+    }
+  }
+  $('updatePopTitle').textContent = 'a newer CategoryHopper exists';
+  $('updatePopVersion').textContent = answer.latest || '–';
+  $('updatePopCurrent').textContent = answer.current || runningVersion() || '–';
+  pop.hidden = false;
+}
+
+function updateOutcomeTold(outcome) {
+  const key = outcome && outcome.at ? String(outcome.at) : '';
+  if (!key) return false;
+  try { return sessionStorage.getItem(UPDATE_TOLD_KEY) === key; } catch { return false; }
+}
+
+function markUpdateOutcomeTold(outcome) {
+  const key = outcome && outcome.at ? String(outcome.at) : '';
+  if (!key) return;
+  try { sessionStorage.setItem(UPDATE_TOLD_KEY, key); } catch { /* private mode */ }
+}
+
+function showUpdateOutcome(outcome) {
+  if (!outcome || typeof outcome !== 'object') return;
+  const pop = $('updatePop');
+  if (!pop) return;
+  const applied = outcome.status === 'applied';
+  const partial = outcome.status === 'partial';
+  const wrongTree = outcome.status === 'wrong-tree';
+  if (!applied && !partial && !wrongTree && outcome.status !== 'failed' && outcome.status !== 'unreadable') return;
+
+  hideUpdateNoticeFields();
+  const versionLine = $('updatePopVersionLine');
+  if (versionLine) versionLine.hidden = true;
+  const link = $('updatePopLink');
+  if (link) link.hidden = true;
+  const apply = $('btnUpdateApply');
+  if (apply) { apply.hidden = true; apply.disabled = false; }
+
+  $('updatePopTitle').textContent = applied
+    ? 'CategoryHopper updated'
+    : (partial ? 'the update did not finish'
+      : (wrongTree ? 'that update was for another copy' : 'the update did not apply'));
+
+  const text = $('updatePopText');
+  if (text) {
+    text.hidden = false;
+    if (applied) {
+      text.textContent = 'the new version finished installing and the app restarted on ' + outcome.running + '.';
+    } else if (wrongTree) {
+      text.textContent = 'an update was started from a different folder of this app and this copy is not the one it installed into. nothing here has changed.';
+    } else if (partial) {
+      text.textContent = 'the installer stopped before it finished. the app reports ' + outcome.running
+        + (outcome.target ? ' and was being updated to ' + outcome.target : '') + ', so the files may be mixed.';
+    } else {
+      text.textContent = (outcome.running ? 'you are still running ' + outcome.running : 'the app did not change')
+        + (outcome.target ? ', not ' + outcome.target : '') + '.';
+    }
+  }
+
+  const note = $('updatePopNote');
+  if (note) {
+    note.hidden = false;
+    if (applied) {
+      note.textContent = 'your settings, category map and twitch link were not touched.'
+        + (outcome.installDir ? ' installed in ' + outcome.installDir : '');
+    } else if (wrongTree) {
+      note.textContent = 'two copies of CategoryHopper are sharing one data folder. close the other one and update the copy you actually use.';
+    } else if (partial) {
+      note.textContent = 'your data folder was not touched. reinstall from the release page to be sure of a clean copy.';
+    } else if (outcome.failure === 'tree-not-replaced') {
+      note.textContent = 'the installer reported success but the files in this folder did not change. reinstall from the release page.';
+    } else if (outcome.stage) {
+      note.textContent = 'it stopped at: ' + String(outcome.stage).replace(/-/g, ' ') + '.';
+    } else {
+      note.textContent = 'the installer did not finish.';
+    }
+  }
+
+  const log = $('updatePopLog');
+  if (log && !applied && outcome.logPath) {
+    log.hidden = false;
+    log.textContent = 'log: ' + outcome.logPath;
+  }
+  pop.hidden = false;
+}
+
+async function checkPendingOutcome() {
+  let outcome = null;
+  try {
+    const res = await fetch('/api/update/pending', { cache: 'no-store' });
+    if (res.ok) outcome = (await res.json()).outcome;
+  } catch { return; }
+  if (!outcome) return;
+  if (outcome.status !== 'applied' && outcome.status !== 'failed'
+    && outcome.status !== 'partial' && outcome.status !== 'unreadable'
+    && outcome.status !== 'wrong-tree') return;
+  if (outcomeTold(outcome)) return;
+  showUpdateOutcome(outcome);
+  markUpdateOutcomeTold(outcome);
+}
+
+function outcomeTold(outcome) { return updateOutcomeTold(outcome); }
+
+function applyFailureText(body, status) {
+  const reason = body && body.reason ? String(body.reason) : '';
+  if (reason === 'size-mismatch') {
+    const exp = body.expected == null ? 'the size the release lists' : body.expected + ' bytes';
+    const act = body.actual == null ? 'a different size' : body.actual + ' bytes';
+    return 'the download did not match the release: ' + act + ' arrived, ' + exp + ' was expected. nothing was installed.';
+  }
+  if (reason === 'sha256-mismatch') {
+    return 'the download failed its checksum, so it was deleted. nothing was installed.';
+  }
+  if (reason === 'no-update-available') {
+    return 'that update is no longer offered. check for update again before trying.';
+  }
+  if (reason === 'no-installer-asset' || status === 409) {
+    return 'this release has no installer to download automatically. use the link to get it from the release page.';
+  }
+  if (reason === 'updater-not-started') {
+    return 'the installer could not be started. nothing was installed.';
+  }
+  if (reason === 'download-failed') {
+    const detail = body && body.detail ? ' (' + body.detail + ')' : '';
+    return 'the download did not complete' + detail + '. nothing was installed.';
+  }
+  return 'the update could not be prepared. nothing was installed.';
+}
+
+async function applyUpdate() {
+  const apply = $('btnUpdateApply');
+  const note = $('updatePopNote');
+  const version = apply && apply.dataset.version ? apply.dataset.version : 'the new version';
+  if (apply) { apply.disabled = true; apply.textContent = 'downloading…'; }
+  if (note) {
+    note.hidden = false;
+    note.textContent = 'downloading version ' + version + ' and checking the file… the app restarts when it is ready.';
+  }
+  let res;
+  let body = null;
+  try {
+    res = await fetch('/api/update/apply', { method: 'POST', cache: 'no-store' });
+    body = await res.json().catch(() => null);
+  } catch {
+    if (note) note.textContent = 'the app is restarting to finish the update.';
+    return;
+  }
+  if (res.ok && body && body.ok) {
+    if (note) note.textContent = 'installing… the app will reopen by itself.';
+    if (apply) apply.textContent = 'restarting…';
+    return;
+  }
+  if (apply) { apply.disabled = false; apply.textContent = 'try again'; }
+  if (note) note.textContent = applyFailureText(body, res.status);
+  const log = $('updatePopLog');
+  if (log) { log.hidden = true; log.textContent = ''; }
+}
+
+/** The server's 24 h timer writes its answer into /api/state. Consume each once. */
+function consumeUpdateTimer() {
+  const timer = state && state.update && state.update.timer;
+  if (!timer || !timer.at || timer.at === shownTimerAt) return;
+  shownTimerAt = timer.at;
+  if (updateState.status === 'checking') return;
+  const result = resultFromAnswer(timer.answer);
+  if (result.status !== 'failed') {
+    updateState.status = result.status;
+    updateState.current = result.current || runningVersion() || null;
+    updateState.latest = result.latest || null;
+    updateState.reason = null;
+    updateState.reused = false;
+    updateState.reusedAgoMs = null;
+    updateState.at = Date.now();
+    updateState.answer = result.answer || null;
+    if (result.status === 'available') showUpdateNotice(result.answer);
+  } else {
+    updateState.status = 'failed';
+    updateState.reason = result.reason;
+    updateState.current = result.current || runningVersion() || null;
+    updateState.latest = null;
+    updateState.reused = false;
+    updateState.at = Date.now();
+  }
+  paintUpdateState();
+}
+
+for (const [id, key] of [['updateLaunch', 'checkOnLaunch'], ['updateDaily', 'checkDaily']]) {
+  const el = $(id);
+  if (el) el.addEventListener('click', () => {
+    const patch = {};
+    patch[key] = !updatePrefs[key];
+    void saveUpdatePrefs(patch);
+  });
+}
+$('btnUpdateCheck').addEventListener('click', () => { void runManualUpdateCheck(); });
+
+if ($('updateDismiss')) {
+  $('updateDismiss').addEventListener('click', () => {
+    const pop = $('updatePop');
+    if (pop) pop.hidden = true;
+    try { sessionStorage.setItem(UPDATE_DISMISS_KEY, '1'); } catch { /* private mode */ }
+  });
+}
+if ($('btnUpdateApply')) {
+  $('btnUpdateApply').addEventListener('click', () => { void applyUpdate(); });
+}
+
+/* ------------------------------------------------------------------ */
 /* service worker + install                                            */
 /* ------------------------------------------------------------------ */
 
@@ -774,3 +1255,12 @@ refresh();
 pollTimer = setInterval(() => {
   if (document.visibilityState === 'visible') refresh();
 }, 2000);
+
+// Update housekeeping: report a just-finished install first, then run the
+// launch check only when the user's own switch is on.
+(async () => {
+  await loadUpdatePrefs();
+  await checkPendingOutcome();
+  if (updatePrefs.checkOnLaunch) await checkForUpdate({ trigger: 'launch' });
+  else { updateState.status = 'idle'; paintUpdateState(); }
+})();
