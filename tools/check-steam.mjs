@@ -11,7 +11,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const PORT = 4780;
+const PORT = Number(process.env.CATEGORYHOPPER_PORT || 4780);
 const BASE = `http://localhost:${PORT}`;
 
 const testData = path.join(ROOT, '.steam-check-data');

@@ -3,19 +3,32 @@
 Sets your Twitch category to whatever Steam game you are playing. That is the
 whole app: no roulette, no library browser, no stats.
 
-Version 2.0.0. This is a local web app that installs like an app: run it, then
-use **install app** in its own window and it opens as a window from then on,
-not a browser tab.
+Version 2.1.0. One exe carries the app and its Node runtime, and owns a real
+window with no browser toolbar.
 
-New in 2.0.0 — the app is a single exe:
+New in 2.1.0:
+
+- **update system**, same design as RNGesus: an unauthenticated GitHub release
+  check, `check on launch` and `check daily` switches (both on by default), a
+  server-side 24 h timer with a shared 90 s rate-limit floor, a manual
+  **check for update** button in **maintenance**, and **update now** on the
+  notice. An update downloads the installer to `data\updates\`, verifies its
+  size and sha256, hands off to a detached stub, installs silently, relaunches
+  and reconciles the result on the next boot. Nothing installs on its own.
+- **an app icon**: a white rabbit hopping across Twitch purple (`#9146FF`) with
+  the Twitch glitch mark. It is the exe icon, installer icon, taskbar/window
+  icon, favicon and PWA icon set.
+- **no browser navigation bar**: the window is now a native window owned by
+  `CategoryHopper.exe` and filled by WebView2. If WebView2 is unavailable, the
+  launcher falls back to the old Edge `--app=` window and says so in
+  `launcher.log`.
+
+New in 2.0.0 — the app became a single exe:
 
 - **`CategoryHopper.exe`** is the entry point. It carries its own Node runtime
   and the app inside it, so **Node.js no longer has to be installed** and there
   is nothing to keep on PATH. Double-click it; it unpacks once, starts the
   server and opens the window.
-- Nothing else changed. Same port (4780), same page, same API, same `data\`
-  folder, same learned category map, same encrypted link. An upgrade in place
-  picks up where 1.2.0 left off.
 
 New in 1.2.0:
 
@@ -38,9 +51,11 @@ refresh, no snapshot to download, and no key to keep alive.
 Nothing to install first. Double-click **`CategoryHopper.exe`**.
 
 It unpacks its own runtime once (a few seconds the first time, ~2 s after
-that), starts the server with no window, then opens the app as its own Edge
-window (`--app=`, not a tab). A second double-click just opens the window
-again. `start.bat` is kept only so a shortcut pointing at it still works.
+that), starts the server with no window, then opens a native WebView2 window
+titled CategoryHopper — no address bar, no tabs. A second double-click just
+opens the window again. If WebView2 is missing, it falls back to the old Edge
+`--app=` window and logs that in `data\launcher.log`. `start.bat` is kept only
+so a shortcut pointing at it still works.
 
 From a terminal, in this folder:
 
@@ -60,9 +75,11 @@ the exe shows a message box naming `data\server-console.log` and
 debugging run.
 
 Close the app window to stop it (or Ctrl-C the server, in the terminal path).
-Closing the browser window alone leaves the server running; that is deliberate,
-because the PWA window reopens against it. The exe stays alive as its parent: if
-you end `CategoryHopper.exe` in Task Manager, the server it started ends too.
+Closing the window that started the server also stops the server: the Rust
+launcher holds a kill-on-close job object around its Node child. If you end
+`CategoryHopper.exe` in Task Manager, the server it started ends too. A second
+window opened against an already-running server does not own it, so closing
+that second window leaves the first instance running.
 
 ### installing it as an app
 

@@ -23,7 +23,7 @@ const fs = require('node:fs');
 const assert = require('node:assert');
 
 const ROOT = path.dirname(__dirname);
-const PORT = 4780;
+const PORT = Number(process.env.CATEGORYHOPPER_PORT || 4780);
 const BASE = 'http://localhost:' + PORT;
 const DATA = path.join(ROOT, '.suggest-data');
 const LOG = path.join(ROOT, '.suggest-calls.log');
