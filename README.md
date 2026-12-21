@@ -3,8 +3,23 @@
 Sets your Twitch category to whatever Steam game you are playing. That is the
 whole app: no roulette, no library browser, no stats.
 
-Version 2.2.1. One exe carries the app and its Node runtime, and owns a real
+Version 2.2.2. One exe carries the app and its Node runtime, and owns a real
 window with no browser toolbar.
+
+New in 2.2.2:
+
+- **the first page after an update is the new page.** The old service worker
+  stayed in charge of the first load after an update and answered `app.js` and
+  `styles.css` from its old cache, so a freshly installed 2.2.1 could still
+  show the previous version (lowercase title, old 17-click rainbow). The page
+  now asks for versioned files (`/app.js?v=2.2.2`, `/styles.css?v=2.2.2`),
+  the worker is network-first with `no-store` and uses the cache only when the
+  server is unreachable, and a page running a different build than the server
+  reloads itself once.
+- **bigger outlined header mark.** The rabbit + Twitch logo is 40 px (was 32)
+  inside the same 50 px top bar, with a thin black outline so it stands out on
+  the bright accents and the light theme.
+- **the top bar reads CategoryHopper** literally, not only through a CSS rule.
 
 New in 2.2.1:
 

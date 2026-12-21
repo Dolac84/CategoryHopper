@@ -7,6 +7,15 @@
 
 const $ = (id) => document.getElementById(id);
 
+// Which build this script is: index.html stamps the version into its own
+// script URL (?v=2.2.2), so a page that somehow got an older or newer app.js
+// can compare itself with the server and reload once.
+const PAGE_BUILD = (() => {
+  const src = (document.currentScript && document.currentScript.src) || '';
+  try { return new URL(src, location.href).searchParams.get('v') || ''; } catch { return ''; }
+})();
+document.documentElement.dataset.build = PAGE_BUILD;
+
 /* ------------------------------------------------------------------ */
 /* accent colour                                                       */
 /* ------------------------------------------------------------------ */
@@ -146,10 +155,27 @@ async function api(path, opts) {
   return { status: res.status, body };
 }
 
+// Reload once per build when this page's script is not the server's build.
+// The sessionStorage guard stops a reload loop if the mismatch cannot clear.
+function reloadOnceFor(build) {
+  const key = 'categoryhopper.reloaded-for-build';
+  let tried = '';
+  try { tried = sessionStorage.getItem(key) || ''; } catch { tried = ''; }
+  if (tried === build) return false;
+  try { sessionStorage.setItem(key, build); } catch { /* reload anyway */ }
+  location.reload();
+  return true;
+}
+
 async function refresh() {
   try {
     const { body } = await api('/api/state');
     if (!body || !body.ok) return false;
+    // The page is running a script other than the one the server ships (a
+    // stale cache answer from an earlier version): reload once to line up.
+    if (PAGE_BUILD && body.app && body.app.version && body.app.version !== PAGE_BUILD) {
+      if (!reloadOnceFor(body.app.version)) return false;
+    }
     state = body;
     document.body.classList.remove('offline');
     if (body.update && typeof body.update === 'object') {
@@ -1275,6 +1301,15 @@ if ($('btnUpdateApply')) {
 // restarting. It is registered only over http on localhost, which is exactly
 // where this app runs.
 if ('serviceWorker' in navigator) {
+  // The new worker announces its shell version when it takes over; a page
+  // still running another build reloads once, so the window never mixes
+  // two versions (e.g. old app.js with new index.html).
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    const d = e.data || {};
+    if (d.type !== 'categoryhopper-shell' || !d.version) return;
+    const build = String(d.version).replace(/^v/, '');
+    if (PAGE_BUILD && build && build !== PAGE_BUILD) reloadOnceFor(build);
+  });
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
       /* no worker: the app still works, it just opens as a normal tab */

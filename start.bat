@@ -1,5 +1,5 @@
 @echo off
-REM CategoryHopper 2.2.1 - the exe is the app.
+REM CategoryHopper 2.2.2 - the exe is the app.
 REM
 REM CategoryHopper.exe carries its own Node runtime and the app inside it, so
 REM there is nothing to install first and nothing to keep on PATH. This file
