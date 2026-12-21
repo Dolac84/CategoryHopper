@@ -8,7 +8,7 @@
 const $ = (id) => document.getElementById(id);
 
 // Which build this script is: index.html stamps the version into its own
-// script URL (?v=2.3.1), so a page that somehow got an older or newer app.js
+// script URL (?v=2.3.2), so a page that somehow got an older or newer app.js
 // can compare itself with the server and reload once.
 const PAGE_BUILD = (() => {
   const src = (document.currentScript && document.currentScript.src) || '';

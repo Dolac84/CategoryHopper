@@ -461,9 +461,30 @@ try {
       'the white keyline and the cream/ink rabbit must be the same silhouette path');
     assert.ok((sil.match(/C/g) || []).length >= 40, 'the silhouette is not a smooth traced outline');
     assert.ok(/stroke="#9146FF"/.test(svg), 'mark.svg has no Twitch Violet headset');
+    // Headset layering: the headband is drawn after the rabbit silhouette (so
+    // it crosses the ears) but clipped to the outside of the head and followed
+    // by an opaque head fill + ink outline and the face strokes, so the band
+    // goes behind the face instead of over the left eye.
+    const iBand = svg.indexOf('id="headband"');
+    const iHead = svg.indexOf('id="mascot-head"');
+    assert.ok(iBand > 0 && iHead > 0, 'mark.svg has no headband or head-fill layer');
+    assert.ok(iBand < iHead, 'the headband must be drawn before the head fill so the face covers it');
+    assert.ok(svg.includes('clip-path="url(#behind-head)"'), 'the headband is not clipped at the head edge');
+    const headD = (svg.match(/<path d="(M[^"]+)" fill="#EBE8E2" stroke="#000000" stroke-width="4\.7"[^>]*id="mascot-head"\/>/) || [])[1];
+    assert.ok(headD && headD.length > 800, 'mark.svg has no opaque head-only fill path');
+    const clipLine = svg.match(/<clipPath id="behind-head">\s*<path d="([^"]+)" clip-rule="evenodd"\/>/);
+    assert.ok(clipLine && clipLine[1] === 'M0 0H256V256H0Z ' + headD,
+      'the headband clip is not the area outside the head-only path');
+    const iFace = svg.indexOf('d="M62.4 164.9');
+    assert.ok(iFace > iHead, 'the face strokes must be drawn on top of the head fill');
+    assert.ok(svg.indexOf('stroke="#9146FF"') > iBand, 'the Twitch Violet band must sit inside the clipped headband group');
     const icon = fs.readFileSync(path.join(ROOT, 'assets', 'CategoryHopper-icon.svg'), 'utf8');
     assert.ok(icon.includes('d="' + sil + '"'), 'the app icon does not embed the traced silhouette from mark.svg');
     assert.ok(/<rect[^>]*rx="205"[^>]*fill="#9146FF"/.test(icon), 'the app icon has no Twitch Violet rounded tile');
+    const iIconBand = icon.indexOf('id="headband"');
+    const iIconHead = icon.indexOf('id="mascot-head"');
+    assert.ok(iIconBand > 0 && iIconHead > iIconBand && icon.includes('clip-path="url(#behind-head)"'),
+      'the app icon does not carry the same headband-behind-head layer order');
     const missingOld = await fetch(URL_BASE + '/icons/mark-white.png');
     assert.equal(missingOld.status, 404, 'the old mark-white.png is still being served');
     // The exe carries its own copy of the app: a file the page asks for but

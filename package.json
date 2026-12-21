@@ -1,6 +1,6 @@
 {
   "name": "categoryhopper",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "private": true,
   "description": "CategoryHopper: sets a Twitch channel's category to the Steam game that is running.",
   "license": "MIT",

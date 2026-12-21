@@ -264,10 +264,24 @@ try {
     const sw = sx1 - sx0 + 1, sh = sy1 - sy0 + 1;
     const earsTop = runsAt(sy0 + Math.round(sh * 0.12));
     const headMid = runsAt(sy0 + Math.round(sh * 0.78));
+    // Headset layering probe (256 viewBox): the band runs behind the face, so
+    // the left eye / slash area must be cream with no violet on it, while the
+    // band is still drawn across the left ear above the head edge.
+    const violetIn = (x0, y0, x1, y1) => {
+      let n = 0;
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        const i = (y * 256 + x) * 4;
+        const r = data[i], gg = data[i + 1], b = data[i + 2], al = data[i + 3];
+        if (al >= 200 && b > 220 && r >= 120 && r <= 180 && gg >= 45 && gg <= 105) n++;
+      }
+      return n;
+    };
+    const leftEyeViolet = violetIn(58, 155, 95, 205);
+    const leftEarBandViolet = violetIn(55, 90, 100, 125);
     return { ok: true, src: img.getAttribute('src'), natural: img.naturalWidth + 'x' + img.naturalHeight,
       text: wrap.textContent.trim(), tag: wrap.tagName, corner, corner2, white, cream, violet, black, other,
       w: Math.round(box.width), h: Math.round(box.height), headerH: Math.round(hb.height),
-      silW: sw, silH: sh, earsTop, headMid,
+      silW: sw, silH: sh, earsTop, headMid, leftEyeViolet, leftEarBandViolet,
       filter: getComputedStyle(img).filter };
   })()`);
   ok('header logo is the SVG mascot mark, not the old white glyph',
@@ -288,6 +302,9 @@ try {
       && logo.earsTop.length === 2 && logo.earsTop[0][1] < logo.earsTop[1][0] - 4
       && logo.headMid.length === 1,
     JSON.stringify({ silW: logo.silW, silH: logo.silH, ratio: +(logo.silW / logo.silH).toFixed(3), earsTop: logo.earsTop, headMid: logo.headMid }));
+  ok('headband goes behind the face: the left eye/slash is cream, not violet, while the band still crosses the left ear',
+    logo.leftEyeViolet === 0 && logo.leftEarBandViolet > 100,
+    JSON.stringify({ leftEyeViolet: logo.leftEyeViolet, leftEarBandViolet: logo.leftEarBandViolet }));
   const appIconKept = await evaluate(`fetch('/icons/icon-512.png').then(r => r.ok)`);
   ok('the app icon is still shipped as before', appIconKept === true);
 
