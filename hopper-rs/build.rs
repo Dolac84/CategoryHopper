@@ -13,8 +13,8 @@ fn main() {
     res.set("CompanyName", "Dolac84");
     res.set("LegalCopyright", "MIT License");
     res.set("OriginalFilename", "CategoryHopper.exe");
-    res.set("FileVersion", "2.3.1.0");
-    res.set("ProductVersion", "2.3.1");
+    res.set("FileVersion", "2.3.2.0");
+    res.set("ProductVersion", "2.3.2");
     res.set_version_info(winres::VersionInfo::FILEVERSION, 0x0002_0003_0000_0000);
     res.set_version_info(winres::VersionInfo::PRODUCTVERSION, 0x0002_0003_0000_0000);
     res.compile().expect("embed Windows icon and version resource");

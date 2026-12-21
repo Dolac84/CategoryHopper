@@ -1,5 +1,5 @@
 // ===========================================================================
-// CategoryHopper 2.3.1 — the native entry point
+// CategoryHopper 2.3.2 — the native entry point
 // ===========================================================================
 //
 // This exe replaces `node server.js`. It carries, inside itself:

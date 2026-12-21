@@ -3,8 +3,18 @@
 Sets your Twitch category to whatever Steam game you are playing. That is the
 whole app: no roulette, no library browser, no stats.
 
-Version 2.3.1. One exe carries the app and its Node runtime, and owns a real
+Version 2.3.2. One exe carries the app and its Node runtime, and owns a real
 window with no browser toolbar.
+
+New in 2.3.2:
+
+- **the headband now sits behind the face.** On the viewer-left side the
+  Twitch-violet band was drawn over the rabbit's cheek and eye. It is now
+  drawn over the ears and behind the opaque cream head, so the face's ink
+  outline and the slash / X eye stay on top, while the band still crosses the
+  left ear and tucks behind the head edge. The white die-cut keyline is still
+  one envelope around rabbit + headset, and the app icon is regenerated from
+  the same SVG.
 
 New in 2.3.1:
 

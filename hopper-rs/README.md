@@ -1,4 +1,4 @@
-# CategoryHopper 2.3.1 - native launcher, WebView2 window, bundled Node runtime
+# CategoryHopper 2.3.2 - native launcher, WebView2 window, bundled Node runtime
 
 `CategoryHopper.exe` is the app's entry point. It replaces `node server.js`
 without replacing any of the app: the Node code is carried inside the exe and
@@ -143,6 +143,14 @@ The 2.1.0 additions:
   Edge page harness for the Maintenance button and update notice
 - `powershell -File tools/proof-upgrade-keep-data.ps1` - real Inno stand-in
   upgrade over the same folder, and a different-folder install left alone
+
+The 2.3.2 additions:
+
+- the headset headband is layered behind the rabbit's head: the ear + head
+  silhouette first, then the band (over the ears), then an opaque head-only
+  cream fill and ink outline with the face strokes on top, so the band no
+  longer covers the left eye. The app icon SVG embeds the same reordered
+  layers.
 
 The 2.3.1 additions:
 
