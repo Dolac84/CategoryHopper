@@ -214,6 +214,48 @@ async function pendingCase(name, setup, args) {
     diskVersion: '2.1.0', runningVersion: '2.1.0', stage: 'done', exitCode: 0, raw: '{not json',
   }, {});
   ok('unreadable pending.json -> unreadable, not silently ignored', unreadable.outcome.status === 'unreadable');
+
+  // A record for an older version than the booting tree (the update arrived
+  // some other way, e.g. installed by hand) is stale, not "files may be mixed".
+  const superseded = await pendingCase('superseded', {
+    diskVersion: '2.2.1', runningVersion: '2.2.1', stage: 'waiting-for-exit', exitCode: null,
+  }, {});
+  ok('a stale record for an older version -> superseded, record and installer cleared',
+    superseded.outcome.status === 'superseded' && !fs.existsSync(superseded.pendingPath)
+    && !fs.existsSync(superseded.installer));
+}
+
+// ---- readTreeVersion without package.json (2.2.0 and earlier trees) -------
+{
+  const dir = path.join(BASE, 'tree-no-pkg');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'server.js'), "const VERSION = '2.2.0';\n", 'utf8');
+  ok('a 2.2.0-style tree with no package.json still reads its version from server.js',
+    (await updater.readTreeVersion(dir)) === '2.2.0');
+  const withPkg = path.join(BASE, 'tree-pkg');
+  fs.mkdirSync(withPkg, { recursive: true });
+  fs.writeFileSync(path.join(withPkg, 'package.json'), JSON.stringify({ version: '9.9.9' }), 'utf8');
+  fs.writeFileSync(path.join(withPkg, 'server.js'), "const VERSION = '1.0.0';\n", 'utf8');
+  ok('package.json wins when it is there', (await updater.readTreeVersion(withPkg)) === '9.9.9');
+}
+
+// ---- cleanupStagedDirs ----------------------------------------------------
+{
+  const data = path.join(BASE, 'cleanup-data');
+  const good = path.join(os.tmpdir(), `categoryhopper-updater-${process.pid}-${Date.now()}`);
+  const other = path.join(os.tmpdir(), 'categoryhopper-updater-not-ours');
+  const outside = path.join(BASE, `categoryhopper-updater-${process.pid}-1`);
+  for (const d of [good, other, outside]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(good, 'node.exe'), 'x');
+  await fsp.mkdir(updater.updatesDir(data), { recursive: true });
+  await fsp.writeFile(updater.cleanupPath(data), JSON.stringify({ dirs: [good, other, outside] }), 'utf8');
+  const r = await updater.cleanupStagedDirs({ dataDir: data });
+  ok('cleanupStagedDirs removes only a real staged folder under %TEMP%',
+    !fs.existsSync(good) && r.removed.length === 1 && fs.existsSync(other) && fs.existsSync(outside));
+  ok('cleanupStagedDirs never carries a non-staged entry into the next boot',
+    r.remaining.length === 0 && !fs.existsSync(updater.cleanupPath(data)));
+  fs.rmSync(other, { recursive: true, force: true });
+  fs.rmSync(outside, { recursive: true, force: true });
 }
 
 // ---- temp staging ---------------------------------------------------------
@@ -321,12 +363,25 @@ async function pendingCase(name, setup, args) {
     const logText = await fsp.readFile(updater.updaterLogPath(dataDir), 'utf8').catch(() => '');
     ok('updater.log records the run and the installer exit code', /installer finished with code/i.test(logText));
 
+    // No helper process: the stub registers its folder in cleanup.json, and the
+    // app's next start deletes it. Prove the entry is there, then sweep like a boot.
     const tempPrefix = `categoryhopper-updater-${child.pid}-`;
-    const gone = await waitFor(async () => {
+    const listed = await waitFor(async () => {
       const left = (await fsp.readdir(os.tmpdir())).filter((n) => n.startsWith(tempPrefix));
-      return left.length === 0;
-    }, 8000, 'staged %TEMP% copy cleanup').catch(() => false);
-    ok('the stub removes its %TEMP% copy after exit', gone);
+      if (!left.length) return null;
+      try {
+        const c = JSON.parse(await fsp.readFile(updater.cleanupPath(dataDir), 'utf8'));
+        return (c.dirs || []).some((d) => path.basename(d) === left[0]) ? left[0] : null;
+      } catch { return null; }
+    }, 8000, 'stub to register its %TEMP% copy in cleanup.json').catch(() => null);
+    ok('the stub registers its %TEMP% copy in cleanup.json before it exits', Boolean(listed));
+    const swept = listed ? await updater.cleanupStagedDirs({ dataDir }) : { removed: [], remaining: [] };
+    const gone = listed
+      ? !(await fsp.readdir(os.tmpdir())).some((n) => n.startsWith(tempPrefix))
+      : false;
+    ok('the app deletes the staged %TEMP% copy on its next start (no PowerShell helper)',
+      Boolean(listed) && swept.removed.length === 1 && gone && !fs.existsSync(updater.cleanupPath(dataDir)),
+      JSON.stringify({ listed, swept }));
   } catch (err) {
     ok('apply route proof', false, err && err.message ? err.message : String(err));
   } finally {

@@ -63,6 +63,9 @@ const DOWNLOAD_TIMEOUT_MS = Number(process.env.CH_UPDATE_DOWNLOAD_MS || 600000);
 // the next boot means the update did not get there.
 const STAGE = {
   DOWNLOADED: 'downloaded',
+  // Written by the server just before it exits, so the launcher sees an update
+  // in flight and leaves the staged updater alive. The stub then owns the field.
+  HANDOFF: 'handing-off',
   WAITING: 'waiting-for-exit',
   APP_EXITED: 'app-exited',
   INSTALLING: 'installing',
@@ -175,7 +178,16 @@ async function readTreeVersion(dir) {
   if (typeof dir !== 'string' || !dir) return null;
   try {
     const pkg = JSON.parse(await fsp.readFile(path.join(dir, 'package.json'), 'utf8'));
-    return pkg && typeof pkg.version === 'string' ? pkg.version : null;
+    if (pkg && typeof pkg.version === 'string') return pkg.version;
+  } catch { /* fall through */ }
+  // 2.2.0 and earlier shipped runtime\app without package.json, so the same
+  // version also lives in server.js as `const VERSION = '2.2.0';`. Reading it
+  // here is what keeps the verdict honest on such a tree instead of treating
+  // the version as unreadable and calling a clean install "mixed".
+  try {
+    const src = await fsp.readFile(path.join(dir, 'server.js'), 'utf8');
+    const m = src.match(/^const VERSION = '([^']+)';/m);
+    return m ? m[1] : null;
   } catch { return null; }
 }
 
@@ -254,6 +266,62 @@ async function downloadInstaller({ dataDir, assetUrl, assetName, assetSize, asse
   await fsp.rename(part, target);
   say(`${bytes} bytes, sha256 ${sha256.slice(0, 16)}... -> ${target}`);
   return { ok: true, path: target, bytes, sha256, sizeChecked: Boolean(assetSize), digestChecked: Boolean(assetSha256) };
+}
+
+/* ------------------------------------------------------------------ */
+/* %TEMP% copies the updater staged                                     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * cleanup.json, beside pending.json: the staged %TEMP% folders an update left
+ * for the app to delete on its next start. The stub registers its own folder
+ * before it does anything; it cannot delete the folder itself because its
+ * engine copy is the image it is running from. Earlier builds parked a hidden
+ * cmd+PowerShell helper for this, which failed when the launcher's job killed
+ * it mid-spawn ("error 2147942632 (0x800700e8) when launching powershell.exe").
+ * No helper process is needed: the app is running again by the time the stub
+ * is done, so it does the delete itself.
+ */
+function cleanupPath(dataDir) { return path.join(updatesDir(dataDir), 'cleanup.json'); }
+
+/**
+ * Remove each staged folder listed in cleanup.json. Only an exact
+ * categoryhopper-updater-<pid>-<ts> folder directly inside the system temp
+ * folder is touched; anything else in the list is ignored, never deleted.
+ */
+async function cleanupStagedDirs({ dataDir, log }) {
+  const say = (m) => { if (typeof log === 'function') log(`[update] cleanup: ${m}`); };
+  const file = cleanupPath(dataDir);
+  let parsed;
+  try {
+    parsed = JSON.parse(await fsp.readFile(file, 'utf8'));
+  } catch {
+    return { removed: [], remaining: [] };
+  }
+  const dirs = Array.isArray(parsed && parsed.dirs) ? parsed.dirs.filter((d) => typeof d === 'string') : [];
+  const tmpRoot = path.resolve(require('node:os').tmpdir()).toLowerCase();
+  const removed = [];
+  const remaining = [];
+  for (const raw of dirs) {
+    let dir;
+    try { dir = path.resolve(raw); } catch { say('ignoring a cleanup entry that is not a path'); continue; }
+    const named = /^categoryhopper-updater-\d+-\d+$/.test(path.basename(dir));
+    const insideTmp = path.dirname(dir).toLowerCase() === tmpRoot;
+    if (!named || !insideTmp) { say('ignoring a cleanup entry that is not a staged folder'); continue; }
+    try {
+      await fsp.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+      removed.push(dir);
+      say(`removed ${path.basename(dir)}`);
+    } catch (err) {
+      remaining.push(dir);
+      say(`could not remove ${path.basename(dir)} yet (${(err && err.code) || 'error'})`);
+    }
+  }
+  try {
+    if (remaining.length) await fsp.writeFile(file, JSON.stringify({ dirs: remaining }, null, 2), 'utf8');
+    else await fsp.unlink(file);
+  } catch { /* the next start tries again */ }
+  return { removed, remaining };
 }
 
 /* ------------------------------------------------------------------ */
@@ -501,6 +569,27 @@ async function reconcilePending({ dataDir, installDir, appDir, currentVersion, l
   const reachedVersion = runningReached && diskReached;
   const installerFinished = pending.stage === STAGE.DONE && pending.installExitCode === 0;
 
+  // A record for an OLDER version than the one now booting is stale: this tree
+  // got past it some other way (installed by hand, or a later release landed).
+  // Calling that "the files may be mixed" is false and alarming. Clear the
+  // record and the stale installer and stay quiet about it.
+  if (compareVersions(running, target) > 0 && Boolean(disk) && compareVersions(disk, target) >= 0) {
+    say(`superseded: running ${currentVersion} is newer than the record's ${pending.version} - clearing the stale record`);
+    await clearPending(dataDir);
+    if (typeof pending.installerPath === 'string') {
+      try { await fsp.unlink(pending.installerPath); } catch { /* already gone */ }
+    }
+    return {
+      status: 'superseded',
+      target: pending.version,
+      from: pending.fromVersion || null,
+      running: currentVersion,
+      diskVersion,
+      installDir,
+      at: new Date().toISOString(),
+    };
+  }
+
   if (reachedVersion && installerFinished) {
     say(`applied: ${pending.fromVersion} -> ${currentVersion} (installer exit 0)`);
     // The installer did its job. Clean up the two things it left behind: the
@@ -567,6 +656,8 @@ module.exports = {
   SILENT_INSTALL_ARGS,
   updatesDir,
   pendingPath,
+  cleanupPath,
+  cleanupStagedDirs,
   updaterLogPath,
   safeAssetName,
   sameDir,

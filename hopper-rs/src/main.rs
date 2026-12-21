@@ -1,5 +1,5 @@
 // ===========================================================================
-// CategoryHopper 2.2.0 — the native entry point
+// CategoryHopper 2.2.1 — the native entry point
 // ===========================================================================
 //
 // This exe replaces `node server.js`. It carries, inside itself:
@@ -150,6 +150,8 @@ extern "system" {
     fn SetInformationJobObject(job: *mut c_void, class: i32, info: *mut c_void, len: u32) -> i32;
     fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
     fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+    fn CloseHandle(handle: *mut c_void) -> i32;
 }
 
 #[link(name = "user32")]
@@ -203,6 +205,75 @@ fn end_job(job: *mut c_void) {
     unsafe {
         let _ = TerminateJobObject(job, 0);
     }
+}
+
+/// Drop the job's kill-on-close flag without touching the processes in it.
+///
+/// The staged updater is a child of the Node server, so it inherits the job.
+/// With the flag still set, this process exiting is enough to kill the updater
+/// mid-handoff - which is what stopped 2.1.1 applying 2.2.0. Clearing the flag
+/// lets the job's processes outlive the launcher, and an empty job with no
+/// kill-on-close flag leaves them running when it is destroyed.
+fn clear_kill_on_close(job: *mut c_void) {
+    if job.is_null() {
+        return;
+    }
+    unsafe {
+        let mut limits: JobExtendedLimits = std::mem::zeroed();
+        limits.basic.limit_flags = 0;
+        let _ = SetInformationJobObject(
+            job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            &mut limits as *mut _ as *mut c_void,
+            std::mem::size_of::<JobExtendedLimits>() as u32,
+        );
+    }
+}
+
+/// Existence check only: SYNCHRONIZE is the least right that answers "is this
+/// PID still there", and the handle is closed at once.
+fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let h = OpenProcess(0x0010_0000 /* SYNCHRONIZE */, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        CloseHandle(h);
+        true
+    }
+}
+
+/// Pull `"key": "text"` out of a tiny flat JSON object (no JSON crate here).
+fn json_string(text: &str, key: &str) -> Option<String> {
+    let at = text.find(&format!("\"{key}\""))? + key.len() + 2;
+    let rest = text[at..].trim_start().strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+/// True while the app has handed this exit to a staged updater that is still
+/// running (data\updates\pending.json names its pid and a stage before "done").
+///
+/// The updater must survive the launcher: it waits for the server's PID to go,
+/// runs the installer, then relaunches this exe. If the record is stale (the
+/// updater pid is gone) or names a finished/failed attempt, this is an ordinary
+/// exit and the job is ended as usual.
+fn updater_takeover(data: &Path) -> bool {
+    let file = data.join("updates").join("pending.json");
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return false;
+    };
+    let stage = json_string(&text, "stage").unwrap_or_default();
+    let pid = json_number(&text, "updaterPid").unwrap_or(0.0) as u32;
+    let in_flight = matches!(
+        stage.as_str(),
+        "handing-off" | "waiting-for-exit" | "app-exited" | "installing"
+    );
+    in_flight && pid_alive(pid)
 }
 
 fn show_error(text: &str) {
@@ -543,18 +614,44 @@ fn run_webview(
                 ..
             } => {
                 // Remember how big the window was, then stop the server now,
-                // not eventually.
+                // not eventually - unless the server left to let an update run.
                 save_window_size(&data_dir, last_size.0, last_size.1);
-                end_job(job as *mut c_void);
+                if updater_takeover(&data_dir) {
+                    clear_kill_on_close(job as *mut c_void);
+                } else {
+                    end_job(job as *mut c_void);
+                }
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(UserEvent::ServerExited) => {
-                end_job(job as *mut c_void);
+                // The server exits 400 ms after answering the update request, so
+                // by now pending.json names the staged updater. Killing the job
+                // here would kill that updater too: let it finish instead.
+                if updater_takeover(&data_dir) {
+                    clear_kill_on_close(job as *mut c_void);
+                } else {
+                    end_job(job as *mut c_void);
+                }
                 *control_flow = ControlFlow::Exit;
             }
             _ => {}
         }
     })
+}
+
+/// End the job on the way out, unless the exit is an update handoff: the staged
+/// updater is a child of the server and therefore lives in this job, so ending
+/// it would kill the very process that is about to run the installer.
+fn finish_with_job(job: *mut c_void, data: &Path) {
+    if updater_takeover(data) {
+        log_line(
+            data,
+            "update handoff in progress: leaving the staged updater to finish",
+        );
+        clear_kill_on_close(job);
+    } else {
+        end_job(job);
+    }
 }
 
 /// Try the owned WebView2 window, then the Edge --app window, then the default
@@ -733,10 +830,10 @@ fn main() {
             // the user closing the window: stop the server with it.
             let _ = c.wait();
         }
-        end_job(job);
+        finish_with_job(job, &data);
     } else {
         // --no-open: no window, just supervise the server until it stops.
         let _ = child.wait();
-        end_job(job);
+        finish_with_job(job, &data);
     }
 }

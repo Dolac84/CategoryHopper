@@ -3,8 +3,34 @@
 Sets your Twitch category to whatever Steam game you are playing. That is the
 whole app: no roulette, no library browser, no stats.
 
-Version 2.2.0. One exe carries the app and its Node runtime, and owns a real
+Version 2.2.1. One exe carries the app and its Node runtime, and owns a real
 window with no browser toolbar.
+
+New in 2.2.1:
+
+- **the in-app update actually applies.** 2.1.1 and 2.2.0 killed the update
+  stub as the app exited: the launcher ends the job holding its server when
+  the window closes or the server exits, and the staged updater was in that
+  job, so the installer never ran. The launcher now sees the pending handoff
+  and leaves the updater running. The stub also no longer spawns a hidden
+  PowerShell helper to delete its `%TEMP%` copy (that spawn was what printed
+  `error 2147942632 (0x800700e8) when launching powershell.exe`); the app
+  deletes the folder itself on its next start.
+- **the update result is honest.** The bundled app now ships `package.json`
+  (and older trees without it are read from `server.js`), so a clean install
+  is no longer called "the files may be mixed". A pending record for a
+  version older than the one running is cleared quietly.
+- **stopping the rainbow.** After the 17-click easter egg is on, 3 clicks on
+  the bunny turn it off and give the theme back; picking any theme from the
+  list also stops it.
+- **the title bar says CategoryHopper.** The body rule lowercases the page, so
+  the header title had been showing "categoryhopper"; the header title is now
+  left in its own case (the window title and page title already were).
+- **theme scrollbars.** The default grey OS scrollbar is replaced by one drawn
+  from the theme: a thin track in the line colour and a rounded accent-coloured
+  thumb that brightens on hover and darkens while dragged. It follows the
+  accent picker, light/dark, and the rainbow easter egg (the thumb reads the
+  same animated accent).
 
 New in 2.2.0:
 
@@ -21,9 +47,9 @@ New in 2.2.0:
   in white with no purple tile, so the header colour runs behind it.
 - **17 clicks on the bunny.** A hidden one: click the logo 17 times and every
   coloured part of the interface slowly cycles through an RGB rainbow with a
-  neon glow; 17 more clicks turn it off. The count and the state are not
-  saved -- a reload starts clean. With `prefers-reduced-motion` the rainbow
-  still comes on but holds one colour instead of cycling.
+  neon glow; 3 more clicks (or picking a theme) turn it off. The count and the
+  state are not saved -- a reload starts clean. With `prefers-reduced-motion`
+  the rainbow still comes on but holds one colour instead of cycling.
 
 New in 2.1.1:
 

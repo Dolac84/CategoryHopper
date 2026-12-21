@@ -99,7 +99,9 @@ header .mark {
   line-height: 0;
 }
 header .mark img { display: block; width: 100%; height: 100%; pointer-events: none; }
-header .title { color: var(--on-accent); font-weight: 300; font-size: 20px; letter-spacing: 0.01em; }
+/* The app's own name, in the case it is written in: body lowercases everything
+ * else, and the title bar has always meant "CategoryHopper", not "categoryhopper". */
+header .title { color: var(--on-accent); font-weight: 300; font-size: 20px; letter-spacing: 0.01em; text-transform: none; }
 header .ver { color: var(--on-accent); font-weight: 300; font-size: 20px; opacity: 0.6; margin-left: auto; }
 
 #theme, .accentPick select {
@@ -470,8 +472,37 @@ footer {
   input[type="text"] { width: 100%; }
 }
 
+/* ---- scrollbars ---------------------------------------------------------
+ * The default OS scrollbar is a light grey slab that ignores the theme. These
+ * follow the theme variables instead: a thin track in --line and a rounded
+ * accent-coloured thumb that brightens on hover and darkens while dragged.
+ * The thumb reads --accent, and html.rainbow animates --accent, so the scroll
+ * bar handle joins the rainbow with everything else when the easter egg is on.
+ * Chromium (WebView2, Edge) gets ::-webkit-scrollbar; Firefox, which has no
+ * such pseudo-elements, gets the standard two properties instead - setting
+ * those in Chromium would turn the custom thumb back into the OS one. */
+
+@supports selector(::-webkit-scrollbar) {
+  ::-webkit-scrollbar { width: 12px; height: 12px; }
+  ::-webkit-scrollbar-track { background: var(--line); border-radius: 6px; }
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--accent);
+    border: 2px solid var(--line);
+    border-radius: 6px;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--accent) 78%, #fff); }
+  ::-webkit-scrollbar-thumb:active { background-color: color-mix(in srgb, var(--accent) 72%, #000); }
+  ::-webkit-scrollbar-corner { background: var(--line); }
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: var(--accent) var(--line); }
+}
+
 /* ---- rainbow easter egg ------------------------------------------------
- * 17 clicks on the bunny logo add html.rainbow; 17 more take it off. Every
+ * 17 clicks on the bunny logo add html.rainbow; 3 more (or picking a theme)
+ * take it off. Every
  * coloured thing in the app reads --accent, so registering --accent as a
  * colour lets one slow animation turn all of them (header, buttons, chips,
  * switch, focus rings, links, warn text) through the rainbow together, with

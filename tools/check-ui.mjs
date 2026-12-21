@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * check-ui.mjs - the 2.2.0 page harness: themes, the header logo and the
- * 17-click rainbow easter egg, in the real page in headless Edge over CDP.
+ * check-ui.mjs - the page harness: themes, the header logo, the header title
+ * case, the themed scrollbar and the rainbow easter egg (17 on, 3 off, or a
+ * theme pick), in the real page in headless Edge over CDP.
  * No window opens on the desktop; the server runs on a spare 479x port with a
  * throwaway data folder and the GitHub check pointed at a closed port.
  *
@@ -250,6 +251,58 @@ try {
   const appIconKept = await evaluate(`fetch('/icons/icon-512.png').then(r => r.ok)`);
   ok('the app icon is still shipped as before', appIconKept === true);
 
+  // ---- 4b. title case and themed scrollbars -------------------------------
+  const headTitle = await evaluate(`(() => {
+    const t = document.querySelector('header .title');
+    return { text: t.textContent.trim(), transform: getComputedStyle(t).textTransform, doc: document.title };
+  })()`);
+  ok('the top bar reads CategoryHopper (not lowercased by the body rule)',
+    headTitle.text === 'CategoryHopper' && headTitle.transform === 'none' && headTitle.doc === 'CategoryHopper',
+    JSON.stringify(headTitle));
+
+  // Back to hopper orange for the scrollbar probe.
+  await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'hopper-orange'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await sleep(450);
+
+  // A real overflowing box gets our custom scrollbar, not the OS one: the
+  // rules set it 12 px wide, while the default in Edge is wider (~17 px).
+  await evaluate(`(() => {
+    const probe = document.createElement('div');
+    probe.id = 'sbProbe';
+    probe.style.cssText = 'position:fixed;left:-9999px;top:0;width:200px;height:80px;overflow-y:scroll;';
+    const inner = document.createElement('div');
+    inner.style.height = '400px';
+    probe.appendChild(inner);
+    document.body.appendChild(probe);
+    return 0;
+  })()`);
+  const sbWidth = await evaluate(`(() => { const p = document.getElementById('sbProbe'); return p.offsetWidth - p.clientWidth; })()`);
+  ok('scrollbars are the custom 12 px ones, not the default OS scrollbar', sbWidth === 12, String(sbWidth));
+  const sbPseudo = () => evaluate(`(() => {
+    const p = document.getElementById('sbProbe');
+    const thumb = getComputedStyle(p, '::-webkit-scrollbar-thumb');
+    const track = getComputedStyle(p, '::-webkit-scrollbar-track');
+    return { thumb: thumb.backgroundColor, track: track.backgroundColor, radius: thumb.borderRadius };
+  })()`);
+  const sb0 = await sbPseudo();
+  ok('scrollbar thumb is the selected accent (hopper orange), track is the theme line colour, rounded',
+    sb0.thumb === 'rgb(255, 70, 18)' && sb0.track === 'rgb(26, 26, 26)' && sb0.radius === '6px', JSON.stringify(sb0));
+  // They are theme variables, not fixed colours: the thumb follows the accent
+  // and the track follows the light/dark --line.
+  await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'twitch-violet'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await sleep(450);
+  let sbx = await sbPseudo();
+  ok('picking a theme recolours the scrollbar thumb (twitch violet)', sbx.thumb === 'rgb(145, 70, 255)', JSON.stringify(sbx));
+  await evaluate(`document.getElementById('theme').click()`);
+  await sleep(450);
+  sbx = await sbPseudo();
+  ok('the light theme recolours the scrollbar track (line colour #9ca3ae)',
+    sbx.track === 'rgb(156, 163, 174)' && sbx.thumb === 'rgb(145, 70, 255)', JSON.stringify(sbx));
+  await evaluate(`document.getElementById('theme').click()`);
+  await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'hopper-orange'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await sleep(450);
+  await evaluate(`(() => { document.getElementById('sbProbe').remove(); return 0; })()`);
+
   // ---- 5. the easter egg: 17 clicks ---------------------------------------
   const rainbowState = () => evaluate(`(() => {
     const cs = getComputedStyle(document.documentElement);
@@ -262,7 +315,7 @@ try {
 
   // clean starting point: hopper orange, no rainbow
   await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'hopper-orange'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-  if (await evaluate(`document.documentElement.classList.contains('rainbow')`)) await clickMark(17);
+  if (await evaluate(`document.documentElement.classList.contains('rainbow')`)) await clickMark(3);
 
   await clickMark(16);
   let r = await rainbowState();
@@ -287,16 +340,49 @@ try {
   ok('the colour moves on its own (different after 1.4 s)',
     r.accent !== firstAccent && r.header !== firstHeader, firstAccent + ' -> ' + r.accent);
 
-  await clickMark(16);
+  // the scrollbar handle joins the rainbow because its thumb reads --accent
+  await evaluate(`(() => {
+    const probe = document.createElement('div');
+    probe.id = 'sbProbe';
+    probe.style.cssText = 'position:fixed;left:-9999px;top:0;width:200px;height:80px;overflow-y:scroll;';
+    const inner = document.createElement('div');
+    inner.style.height = '400px';
+    probe.appendChild(inner);
+    document.body.appendChild(probe);
+    return 0;
+  })()`);
+  const rb1 = await sbPseudo();
+  await sleep(1200);
+  const rb2 = await sbPseudo();
+  ok('rainbow mode colours the scrollbar thumb with the animated accent',
+    rb1.thumb !== 'rgb(255, 70, 18)' && rb2.thumb !== rb1.thumb, JSON.stringify({ rb1, rb2 }));
+  await evaluate(`(() => { document.getElementById('sbProbe').remove(); return 0; })()`);
+
+  await clickMark(2);
   r = await rainbowState();
-  ok('33 clicks: still on', r.cls === true);
+  ok('2 clicks while rainbow is on: still on (3 are needed)', r.cls === true, JSON.stringify(r));
   await clickMark(1);
   await sleep(450);
   r = await rainbowState();
-  ok('34th click: rainbow mode is off', r.cls === false && r.anim === 'none', JSON.stringify(r));
+  ok('3 clicks while rainbow is on: it turns off', r.cls === false && r.anim === 'none', JSON.stringify(r));
   const back = await accentNow();
-  ok('after 34 clicks the chosen accent is back',
-    back.accent === 'rgb(255, 70, 18)' && back.header === 'rgb(255, 70, 18)', JSON.stringify(back));
+  ok('the accent selected before the easter egg is back (hopper orange)',
+    back.accent === 'rgb(255, 70, 18)' && back.header === 'rgb(255, 70, 18)' && back.attr === 'hopper-orange', JSON.stringify(back));
+
+  // picking a theme from the list also stops rainbow mode and takes over
+  await clickMark(17);
+  await sleep(450);
+  r = await rainbowState();
+  ok('rainbow on again for the theme-pick check', r.cls === true);
+  await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'twitch-violet'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await sleep(450);
+  r = await rainbowState();
+  const picked = await accentNow();
+  ok('picking a theme while rainbow is on turns rainbow off', r.cls === false && r.anim === 'none', JSON.stringify(r));
+  ok('the picked theme colour takes over (twitch violet)',
+    picked.accent === 'rgb(145, 70, 255)' && picked.header === 'rgb(145, 70, 255)' && picked.attr === 'twitch-violet', JSON.stringify(picked));
+  await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'hopper-orange'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await sleep(450);
 
   // ---- 6. prefers-reduced-motion ------------------------------------------
   await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }, sessionId);
@@ -306,9 +392,9 @@ try {
   ok('prefers-reduced-motion: rainbow on, animation stopped', r.cls === true && r.anim === 'none', JSON.stringify(r));
   ok('prefers-reduced-motion: one still rainbow colour (hsl(270 100% 70%))', r.accent === 'rgb(179, 102, 255)', r.accent);
   await cdp('Emulation.setEmulatedMedia', { features: [] }, sessionId);
-  await clickMark(17);
+  await clickMark(3);
   r = await rainbowState();
-  ok('rainbow off again after the reduced-motion check', r.cls === false);
+  ok('rainbow off again after the reduced-motion check (3 clicks)', r.cls === false);
 
   // ---- 7. screenshots for Dolac -------------------------------------------
   if (SHOTS) {
@@ -331,7 +417,24 @@ try {
     await shots('04-rainbow-easter-egg.png');
     await sleep(2500);
     await shots('05-rainbow-easter-egg-later.png', { x: 0, y: 0, width: 1280, height: 120 });
+    await clickMark(3);
+    await sleep(450);
+
+    // the themed scrollbar: an overflowing pane beside the page.
+    await evaluate(`(() => {
+      const box = document.createElement('div');
+      box.id = 'shotScroll';
+      box.style.cssText = 'position:fixed;right:16px;top:70px;width:360px;height:320px;overflow-y:scroll;background:var(--panel);border:1px solid var(--line);padding:12px;z-index:50;font-size:20px;';
+      box.innerHTML = Array.from({ length: 20 }, (_, i) => '<div>row ' + (i + 1) + ' &mdash; theme scrollbar</div>').join('');
+      document.body.appendChild(box);
+      return 0;
+    })()`);
+    await sleep(300);
+    await shots('06-scrollbar-normal.png');
     await clickMark(17);
+    await sleep(900);
+    await shots('07-scrollbar-rainbow.png');
+    await clickMark(3);
   }
 } catch (err) {
   fail++;

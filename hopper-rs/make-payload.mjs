@@ -41,6 +41,10 @@ const ROOT = path.dirname(HERE);
 // Everything the running app reads. Order does not matter; the launcher makes
 // directories as it writes.
 const FILES = [
+  // The version the app reports on disk. The updater reads it back after an
+  // update to tell "the tree was actually replaced" from "the installer exited
+  // 0 and wrote nothing"; without it the bundled tree had no version file.
+  'package.json',
   'server.js',
   'logger.js',
   'name-match.js',

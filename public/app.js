@@ -50,22 +50,52 @@ function applyAccent(name) {
 let storedAccent = null;
 try { storedAccent = localStorage.getItem(ACCENT_KEY); } catch { storedAccent = null; }
 applyAccent(storedAccent || ACCENTS[0]);
-$('accent').addEventListener('change', (e) => applyAccent(e.target.value));
+$('accent').addEventListener('change', (e) => {
+  // Read the picked value first: stopping rainbow puts the previous accent
+  // back, which resets the select, and the pick must still win.
+  const chosen = e.target.value;
+  stopRainbow();
+  applyAccent(chosen);
+});
 
 /* ------------------------------------------------------------------ */
 /* bunny easter egg                                                    */
 /* ------------------------------------------------------------------ */
 
 // 17 clicks on the bunny logo turn every coloured part of the interface into
-// a slow RGB rainbow with a neon glow; 17 more turn it off. The count lives
+// a slow RGB rainbow with a neon glow. Once it is on, 3 clicks put it away
+// again -- and so does picking a theme, because the theme being chosen is the
+// colour the user wants to see. Off restores the accent that was selected
+// before (data-accent is never changed by rainbow mode). The click count lives
 // in this page only -- a reload starts clean, and nothing is saved.
-const RAINBOW_CLICKS = 17;
+const RAINBOW_ON_CLICKS = 17;
+const RAINBOW_OFF_CLICKS = 3;
 let markClicks = 0;
+
+function rainbowOn() {
+  return document.documentElement.classList.contains('rainbow');
+}
+
+function stopRainbow() {
+  if (!rainbowOn()) return false;
+  document.documentElement.classList.remove('rainbow');
+  markClicks = 0;
+  applyAccent(document.documentElement.dataset.accent);
+  return true;
+}
+
 $('mark').addEventListener('click', () => {
   markClicks += 1;
-  if (markClicks < RAINBOW_CLICKS) return;
+  if (rainbowOn()) {
+    if (markClicks < RAINBOW_OFF_CLICKS) return;
+    markClicks = 0;
+    document.documentElement.classList.remove('rainbow');
+    applyAccent(document.documentElement.dataset.accent);
+    return;
+  }
+  if (markClicks < RAINBOW_ON_CLICKS) return;
   markClicks = 0;
-  document.documentElement.classList.toggle('rainbow');
+  document.documentElement.classList.add('rainbow');
 });
 
 /* ------------------------------------------------------------------ */
