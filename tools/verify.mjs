@@ -465,6 +465,17 @@ try {
     assert.ok(/url\.pathname\.startsWith\('\/api\/'\)/.test(js), 'the worker does not skip the API');
   });
 
+  await okAsync('page and worker are stamped with this exact version so an update never serves the old shell', async () => {
+    const html = await (await fetch(URL_BASE + '/')).text();
+    assert.ok(html.includes('/app.js?v=' + VERSION), 'index.html does not version app.js');
+    assert.ok(html.includes('/styles.css?v=' + VERSION), 'index.html does not version styles.css');
+    const js = await (await fetch(URL_BASE + '/sw.js')).text();
+    assert.ok(js.includes("const VERSION = 'v" + VERSION + "'"), 'sw.js cache version is not v' + VERSION);
+    assert.ok(js.includes("'/app.js?v=' + ASSET_VERSION"), 'sw.js does not cache the versioned app.js');
+    assert.ok(js.includes("'/styles.css?v=' + ASSET_VERSION"), 'sw.js does not cache the versioned styles.css');
+    assert.ok(/fetch\(req, \{ cache: 'no-store' \}\)/.test(js), 'sw.js is not network-first no-store');
+  });
+
   await okAsync('the page asks for the manifest and the icon set', async () => {
     const html = await (await fetch(URL_BASE + '/')).text();
     assert.ok(/rel="manifest"/.test(html), 'no manifest link');

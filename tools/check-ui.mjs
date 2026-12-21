@@ -238,27 +238,35 @@ try {
       else if (r !== gg || gg !== b) coloured++;
     }
     const box = wrap.getBoundingClientRect();
+    const hb = document.querySelector('header').getBoundingClientRect();
     return { ok: true, src: img.getAttribute('src'), natural: img.naturalWidth + 'x' + img.naturalHeight,
       text: wrap.textContent.trim(), tag: wrap.tagName, corner, corner2, white, coloured,
-      w: Math.round(box.width), h: Math.round(box.height) };
+      w: Math.round(box.width), h: Math.round(box.height), headerH: Math.round(hb.height),
+      filter: getComputedStyle(img).filter };
   })()`);
   ok('header logo is the mark-white image, not the old text glyph',
     logo.ok && logo.src === '/icons/mark-white.png' && logo.natural === '256x256' && logo.text === '', JSON.stringify(logo));
   ok('header logo has a transparent background (corners alpha 0)', logo.corner[3] === 0 && logo.corner2[3] === 0, JSON.stringify(logo));
   ok('header logo pixels are white only -- no purple tile, no colour left',
     logo.white > 1000 && logo.coloured === 0, 'white=' + logo.white + ' coloured=' + logo.coloured);
-  ok('header logo is clickable artwork about 32 px square', logo.tag === 'BUTTON' && logo.w >= 28 && logo.w <= 40, logo.w + 'x' + logo.h);
+  ok('header logo is clickable artwork 40 px square inside the 50 px bar',
+    logo.tag === 'BUTTON' && logo.w >= 38 && logo.w <= 44 && logo.w === logo.h && logo.h <= logo.headerH && logo.headerH === 50,
+    JSON.stringify({ w: logo.w, h: logo.h, headerH: logo.headerH }));
+  ok('header logo has a black outline so it reads on bright themes',
+    /rgb\(0,\s*0,\s*0\)/.test(logo.filter), logo.filter);
   const appIconKept = await evaluate(`fetch('/icons/icon-512.png').then(r => r.ok)`);
   ok('the app icon is still shipped as before', appIconKept === true);
 
   // ---- 4b. title case and themed scrollbars -------------------------------
   const headTitle = await evaluate(`(() => {
     const t = document.querySelector('header .title');
-    return { text: t.textContent.trim(), transform: getComputedStyle(t).textTransform, doc: document.title };
+    return { text: t.textContent.trim(), rendered: t.innerText.trim(), transform: getComputedStyle(t).textTransform, doc: document.title,
+             build: document.documentElement.dataset.build || null };
   })()`);
-  ok('the top bar reads CategoryHopper (not lowercased by the body rule)',
-    headTitle.text === 'CategoryHopper' && headTitle.transform === 'none' && headTitle.doc === 'CategoryHopper',
-    JSON.stringify(headTitle));
+  ok('the top bar reads CategoryHopper in the DOM and on screen (not lowercased)',
+    headTitle.text === 'CategoryHopper' && headTitle.rendered === 'CategoryHopper'
+      && headTitle.transform === 'none' && headTitle.doc === 'CategoryHopper', JSON.stringify(headTitle));
+  ok('the page is built from the versioned app.js of this release', headTitle.build === PKG.version, String(headTitle.build));
 
   // Back to hopper orange for the scrollbar probe.
   await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'hopper-orange'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
@@ -435,6 +443,19 @@ try {
     await sleep(900);
     await shots('07-scrollbar-rainbow.png');
     await clickMark(3);
+
+    // the outlined 40 px mark on the bright themes and the light theme
+    await sleep(450);
+    await shots('08-header-mark-hopper-orange.png', { x: 0, y: 0, width: 640, height: 120 });
+    await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'twitch-violet'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(450);
+    await shots('09-header-mark-twitch-violet.png', { x: 0, y: 0, width: 640, height: 120 });
+    await evaluate(`document.getElementById('theme').click()`);
+    await sleep(450);
+    await shots('10-header-mark-light.png', { x: 0, y: 0, width: 640, height: 120 });
+    await evaluate(`document.getElementById('theme').click()`);
+    await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'hopper-orange'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(450);
   }
 } catch (err) {
   fail++;

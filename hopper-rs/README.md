@@ -1,4 +1,4 @@
-# CategoryHopper 2.2.1 - native launcher, WebView2 window, bundled Node runtime
+# CategoryHopper 2.2.2 - native launcher, WebView2 window, bundled Node runtime
 
 `CategoryHopper.exe` is the app's entry point. It replaces `node server.js`
 without replacing any of the app: the Node code is carried inside the exe and
@@ -143,6 +143,15 @@ The 2.1.0 additions:
   Edge page harness for the Maintenance button and update notice
 - `powershell -File tools/proof-upgrade-keep-data.ps1` - real Inno stand-in
   upgrade over the same folder, and a different-folder install left alone
+
+The 2.2.2 additions:
+
+- `tools/check-shell-update.mjs` - serves the v2.2.1 shell in a persistent
+  headless Edge profile so its service worker caches it, then swaps the same
+  server to the current build and checks the FIRST load after the update: the
+  new `app.js` (dataset.build), versioned asset URLs requested, CategoryHopper
+  title, 40 px outlined mark, and 17-on / 3-off / theme-pick-off on the DOM
+  that actually loaded; the old cache is replaced and a reload stays new
 
 The 2.2.1 additions:
 
