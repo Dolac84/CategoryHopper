@@ -242,9 +242,32 @@ try {
     }
     const box = wrap.getBoundingClientRect();
     const hb = document.querySelector('header').getBoundingClientRect();
+    // Traced sticker geometry: one sticker box, two separate ear blades at the
+    // top with the notch between them, one head run lower down.
+    let sx0 = 256, sy0 = 256, sx1 = -1, sy1 = -1;
+    const runsAt = (row) => {
+      const out = []; let start = -1;
+      for (let x = 0; x < 256; x++) {
+        const on = data[(row * 256 + x) * 4 + 3] >= 200;
+        if (on && start < 0) start = x;
+        if (!on && start >= 0) { out.push([start, x - 1]); start = -1; }
+      }
+      if (start >= 0) out.push([start, 255]);
+      return out;
+    };
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] < 200) continue;
+      const px = ((i - 3) / 4) % 256, py = Math.floor(((i - 3) / 4) / 256);
+      if (px < sx0) sx0 = px; if (px > sx1) sx1 = px;
+      if (py < sy0) sy0 = py; if (py > sy1) sy1 = py;
+    }
+    const sw = sx1 - sx0 + 1, sh = sy1 - sy0 + 1;
+    const earsTop = runsAt(sy0 + Math.round(sh * 0.12));
+    const headMid = runsAt(sy0 + Math.round(sh * 0.78));
     return { ok: true, src: img.getAttribute('src'), natural: img.naturalWidth + 'x' + img.naturalHeight,
       text: wrap.textContent.trim(), tag: wrap.tagName, corner, corner2, white, cream, violet, black, other,
       w: Math.round(box.width), h: Math.round(box.height), headerH: Math.round(hb.height),
+      silW: sw, silH: sh, earsTop, headMid,
       filter: getComputedStyle(img).filter };
   })()`);
   ok('header logo is the SVG mascot mark, not the old white glyph',
@@ -259,6 +282,12 @@ try {
     JSON.stringify({ w: logo.w, h: logo.h, headerH: logo.headerH }));
   ok('header logo needs no CSS outline filter: the sticker carries its own black line and white keyline',
     logo.filter === 'none' || logo.filter === '' || logo.filter === 'none', logo.filter);
+  ok('header logo is the traced rabbit: one sticker box, two ear blades split by the notch, one head run',
+    logo.silW > 150 && logo.silW < 205 && logo.silH > 200 && logo.silH < 236
+      && logo.silW / logo.silH > 0.72 && logo.silW / logo.silH < 0.92
+      && logo.earsTop.length === 2 && logo.earsTop[0][1] < logo.earsTop[1][0] - 4
+      && logo.headMid.length === 1,
+    JSON.stringify({ silW: logo.silW, silH: logo.silH, ratio: +(logo.silW / logo.silH).toFixed(3), earsTop: logo.earsTop, headMid: logo.headMid }));
   const appIconKept = await evaluate(`fetch('/icons/icon-512.png').then(r => r.ok)`);
   ok('the app icon is still shipped as before', appIconKept === true);
 

@@ -1,4 +1,4 @@
-# CategoryHopper 2.3.0 - native launcher, WebView2 window, bundled Node runtime
+# CategoryHopper 2.3.1 - native launcher, WebView2 window, bundled Node runtime
 
 `CategoryHopper.exe` is the app's entry point. It replaces `node server.js`
 without replacing any of the app: the Node code is carried inside the exe and
@@ -143,6 +143,16 @@ The 2.1.0 additions:
   Edge page harness for the Maintenance button and update notice
 - `powershell -File tools/proof-upgrade-keep-data.ps1` - real Inno stand-in
   upgrade over the same folder, and a different-folder install left alone
+
+The 2.3.1 additions:
+
+- the rabbit mascot in `public/icons/mark.svg` and `assets/CategoryHopper-icon.svg`
+  is traced from a reference sticker GIF frame instead of being drawn from a
+  written style guide: the ink centreline of the 109x142 px sticker box is
+  resampled and smoothed into one silhouette path (0.98 IoU against the traced
+  reference outline), with the face marks and the Twitch Violet headset placed
+  on the same coordinates. `tools/make-icon.py` is unchanged: it still renders
+  the icon SVG and downsamples it.
 
 The 2.3.0 additions:
 

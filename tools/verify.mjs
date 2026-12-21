@@ -452,6 +452,18 @@ try {
     assert.equal(svg.includes('#EBE8E2'), true, 'mark.svg has no cream rabbit fill');
     assert.equal(svg.includes('#FEFEFE'), true, 'mark.svg has no white outer keyline');
     assert.equal(/<image|href="http/.test(svg), false, 'mark.svg pulls in an external image');
+    // The rabbit is one traced silhouette path, used once for the white
+    // die-cut keyline and once for the cream fill + black outline, drawn from a
+    // reference GIF frame (not a hand-written wedge).
+    const sil = (svg.match(/<path d="(M[^"]+Z)" fill="#EBE8E2"/) || [])[1];
+    assert.ok(sil && sil.length > 800, 'mark.svg has no traced rabbit silhouette path');
+    assert.equal(svg.split('d="' + sil + '"').length - 1, 2,
+      'the white keyline and the cream/ink rabbit must be the same silhouette path');
+    assert.ok((sil.match(/C/g) || []).length >= 40, 'the silhouette is not a smooth traced outline');
+    assert.ok(/stroke="#9146FF"/.test(svg), 'mark.svg has no Twitch Violet headset');
+    const icon = fs.readFileSync(path.join(ROOT, 'assets', 'CategoryHopper-icon.svg'), 'utf8');
+    assert.ok(icon.includes('d="' + sil + '"'), 'the app icon does not embed the traced silhouette from mark.svg');
+    assert.ok(/<rect[^>]*rx="205"[^>]*fill="#9146FF"/.test(icon), 'the app icon has no Twitch Violet rounded tile');
     const missingOld = await fetch(URL_BASE + '/icons/mark-white.png');
     assert.equal(missingOld.status, 404, 'the old mark-white.png is still being served');
     // The exe carries its own copy of the app: a file the page asks for but
