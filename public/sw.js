@@ -10,7 +10,7 @@
  *     must say "server not running", not open a frozen copy of yesterday
  */
 
-const VERSION = 'v2.1.1';
+const VERSION = 'v2.2.0';
 const SHELL_CACHE = 'categoryhopper-shell-' + VERSION;
 
 const SHELL = [
@@ -26,6 +26,7 @@ const SHELL = [
   '/icons/icon-512.png',
   '/icons/maskable-192.png',
   '/icons/maskable-512.png',
+  '/icons/mark-white.png',
 ];
 
 self.addEventListener('install', (event) => {

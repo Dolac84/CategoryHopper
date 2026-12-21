@@ -1,5 +1,5 @@
 @echo off
-REM Build CategoryHopper 2.1.1's exe.
+REM Build CategoryHopper 2.2.0's exe.
 REM
 REM Steps, in order (one command per line because this box drops the rest of a
 REM compound line):

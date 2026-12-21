@@ -67,6 +67,7 @@ const FILES = [
   'public/icons/icon-512.png',
   'public/icons/maskable-192.png',
   'public/icons/maskable-512.png',
+  'public/icons/mark-white.png',
 ];
 
 const chunks = [];

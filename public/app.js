@@ -17,12 +17,24 @@ const $ = (id) => document.getElementById(id);
 // accent use follows without a single hardcoded colour in this file.
 const ACCENTS = [
   'hopper-orange', 'signal-teal', 'cold-cyan', 'plasma-magenta',
-  'acid-lime', 'dusk-violet', 'ember-amber', 'burnt-rose',
+  'acid-lime', 'twitch-violet', 'carcosan-blood', 'burnt-rose',
 ];
+// 2.1.1 and older saved the same two colours under the old names. Reading an
+// old saved id as its new name and writing the new one back is the whole
+// migration: nobody's accent resets on upgrade.
+const ACCENT_RENAMES = {
+  'dusk-violet': 'twitch-violet',
+  'ember-amber': 'carcosan-blood',
+};
 const ACCENT_KEY = 'categoryhopper.accent';
 
+function canonAccent(name) {
+  const renamed = ACCENT_RENAMES[name] || name;
+  return ACCENTS.includes(renamed) ? renamed : ACCENTS[0];
+}
+
 function applyAccent(name) {
-  const chosen = ACCENTS.includes(name) ? name : ACCENTS[0];
+  const chosen = canonAccent(name);
   document.documentElement.dataset.accent = chosen;
   $('accent').value = chosen;
   try { localStorage.setItem(ACCENT_KEY, chosen); } catch { /* private mode: this session only */ }
@@ -39,6 +51,22 @@ let storedAccent = null;
 try { storedAccent = localStorage.getItem(ACCENT_KEY); } catch { storedAccent = null; }
 applyAccent(storedAccent || ACCENTS[0]);
 $('accent').addEventListener('change', (e) => applyAccent(e.target.value));
+
+/* ------------------------------------------------------------------ */
+/* bunny easter egg                                                    */
+/* ------------------------------------------------------------------ */
+
+// 17 clicks on the bunny logo turn every coloured part of the interface into
+// a slow RGB rainbow with a neon glow; 17 more turn it off. The count lives
+// in this page only -- a reload starts clean, and nothing is saved.
+const RAINBOW_CLICKS = 17;
+let markClicks = 0;
+$('mark').addEventListener('click', () => {
+  markClicks += 1;
+  if (markClicks < RAINBOW_CLICKS) return;
+  markClicks = 0;
+  document.documentElement.classList.toggle('rainbow');
+});
 
 /* ------------------------------------------------------------------ */
 /* theme                                                               */

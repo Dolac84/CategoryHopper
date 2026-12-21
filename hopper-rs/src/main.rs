@@ -1,5 +1,5 @@
 // ===========================================================================
-// CategoryHopper 2.1.1 — the native entry point
+// CategoryHopper 2.2.0 — the native entry point
 // ===========================================================================
 //
 // This exe replaces `node server.js`. It carries, inside itself:
@@ -35,6 +35,12 @@
 //   for it and then terminates the job. Killing the launcher still kills the
 //   whole job. The server also has its own backstop: data\..\server.js shuts
 //   down a launcher-owned server once the page's presence stream has gone.
+//
+// 2.2.0: the window remembers its size. The first launch opens at
+//   DEFAULT_WINDOW; closing the window writes the last size to
+//   data\window.json (logical pixels) and the next launch opens at that. The
+//   window stays freely resizable (minimum MIN_WINDOW). The Edge fallback
+//   window takes the same size on its command line.
 //
 // Flags:
 //   --no-open   start the server but do not open the app window (testing)
@@ -77,6 +83,18 @@ enum UserEvent {
 }
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_PORT: u16 = 4780;
+
+// The window's size, in logical pixels. On the first launch the window opens
+// at DEFAULT_WINDOW and stays freely resizable; on every later launch it
+// reopens at whatever size it was closed at, kept in data\window.json.
+//
+// 2.1.1 always opened at 1120x860 and never recorded the size. Dolac asked
+// for the default to be the size of the window he had open; the answer is
+// 1120x860 unless he had dragged it bigger, because nothing on disk recorded
+// a resize. Change these two numbers if the window he had open differed.
+const DEFAULT_WINDOW: (f64, f64) = (1120.0, 860.0);
+const MIN_WINDOW: (f64, f64) = (720.0, 520.0);
+const MAX_WINDOW: f64 = 10000.0;
 
 // CREATE_NO_WINDOW: the Node child must never raise a console window.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -346,6 +364,51 @@ fn wait_for_port(port: u16, limit: Duration) -> bool {
     false
 }
 
+/// Where the window's last size is kept: data\window.json, written on close.
+/// Plain logical pixels, e.g. {"width":1280,"height":900}.
+fn window_size_file(data: &Path) -> PathBuf {
+    data.join("window.json")
+}
+
+/// Pull `"key": <number>` out of a tiny flat JSON object (no JSON crate here).
+fn json_number(text: &str, key: &str) -> Option<f64> {
+    let at = text.find(&format!("\"{key}\""))? + key.len() + 2;
+    let rest = text[at..].trim_start().strip_prefix(':')?.trim_start();
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+        .unwrap_or(rest.len());
+    rest[..end].parse::<f64>().ok()
+}
+
+/// The size the window should open at: the last closed size when there is a
+/// sensible one on disk, otherwise DEFAULT_WINDOW.
+fn read_window_size(data: &Path) -> (f64, f64) {
+    let Ok(text) = std::fs::read_to_string(window_size_file(data)) else {
+        return DEFAULT_WINDOW;
+    };
+    match (json_number(&text, "width"), json_number(&text, "height")) {
+        (Some(w), Some(h))
+            if w >= MIN_WINDOW.0
+                && h >= MIN_WINDOW.1
+                && w <= MAX_WINDOW
+                && h <= MAX_WINDOW =>
+        {
+            (w, h)
+        }
+        _ => DEFAULT_WINDOW,
+    }
+}
+
+/// Remember the window's size for the next launch. Logical pixels, the same
+/// units the window builder takes, so a change of display scaling does not
+/// shrink the window.
+fn save_window_size(data: &Path, w: f64, h: f64) {
+    let w = w.round().max(MIN_WINDOW.0);
+    let h = h.round().max(MIN_WINDOW.1);
+    let json = format!("{{\"width\":{w},\"height\":{h}}}\n");
+    let _ = std::fs::write(window_size_file(data), json);
+}
+
 /// Find msedge.exe. Edge is not on PATH, so the launcher looks where Edge
 /// installs itself. Returns None when Edge is not installed.
 fn find_msedge() -> Option<PathBuf> {
@@ -377,10 +440,12 @@ fn open_edge_window(port: u16, data: &Path) -> Option<Child> {
     let profile = data.join("edge-fallback-profile");
     let _ = std::fs::create_dir_all(&profile);
     let url = format!("http://localhost:{port}/");
+    let (w, h) = read_window_size(data);
+    let size_arg = format!("--window-size={},{}", w.round() as u32, h.round() as u32);
     Command::new(&edge)
         .arg(format!("--app={url}"))
         .arg(format!("--user-data-dir={}", profile.display()))
-        .args(["--no-first-run", "--no-default-browser-check", "--window-size=1120,860"])
+        .args(["--no-first-run", "--no-default-browser-check", &size_arg])
         .creation_flags(CREATE_NO_WINDOW)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -416,10 +481,11 @@ fn run_webview(
         Ok(i) => i,
         Err(e) => return Err((child, format!("window icon: {e}"))),
     };
+    let (open_w, open_h) = read_window_size(data);
     let window = match WindowBuilder::new()
         .with_title(WINDOW_TITLE)
-        .with_inner_size(LogicalSize::new(1120.0, 860.0))
-        .with_min_inner_size(LogicalSize::new(720.0, 520.0))
+        .with_inner_size(LogicalSize::new(open_w, open_h))
+        .with_min_inner_size(LogicalSize::new(MIN_WINDOW.0, MIN_WINDOW.1))
         .with_window_icon(Some(icon))
         .build(&event_loop)
     {
@@ -449,14 +515,36 @@ fn run_webview(
 
     // `run` never returns; keeping `window` and `webview` in this scope keeps
     // them alive for the life of the loop.
+    //
+    // The last size seen in a Resized event is kept in logical pixels (the
+    // event is physical, so it is divided by the current scale factor) and
+    // written on close, so the next launch opens the window at that size.
+    let mut scale = window.scale_factor().max(0.25);
+    let mut last_size = (open_w, open_h);
+    // Owned copy: the event loop closure must be 'static.
+    let data_dir: PathBuf = data.to_path_buf();
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::WindowEvent {
+                event: WindowEvent::Resized(size),
+                ..
+            } => {
+                last_size = (size.width as f64 / scale, size.height as f64 / scale);
+            }
+            Event::WindowEvent {
+                event: WindowEvent::ScaleFactorChanged { scale_factor, .. },
+                ..
+            } => {
+                scale = scale_factor.max(0.25);
+            }
+            Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                // The window is closing: stop the server now, not eventually.
+                // Remember how big the window was, then stop the server now,
+                // not eventually.
+                save_window_size(&data_dir, last_size.0, last_size.1);
                 end_job(job as *mut c_void);
                 *control_flow = ControlFlow::Exit;
             }

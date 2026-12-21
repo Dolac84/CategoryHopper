@@ -1,0 +1,353 @@
+#!/usr/bin/env node
+/**
+ * check-ui.mjs - the 2.2.0 page harness: themes, the header logo and the
+ * 17-click rainbow easter egg, in the real page in headless Edge over CDP.
+ * No window opens on the desktop; the server runs on a spare 479x port with a
+ * throwaway data folder and the GitHub check pointed at a closed port.
+ *
+ * Run: node tools/check-ui.mjs [--shots <folder>]
+ * With --shots it also writes the screenshots for Dolac into that folder.
+ */
+import net from 'node:net';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
+const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+
+const shotsAt = process.argv.indexOf('--shots');
+const SHOTS = shotsAt > 0 ? path.resolve(process.argv[shotsAt + 1]) : null;
+
+let pass = 0;
+let fail = 0;
+function ok(name, cond, detail = '') {
+  if (cond) { pass++; console.log('  ok   ' + name); }
+  else { fail++; console.log('  FAIL ' + name + (detail ? '  -> ' + detail : '')); }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const PORT = 4795;
+const BASE = 'http://127.0.0.1:' + PORT;
+const WORK = await fsp.mkdtemp(path.join(os.tmpdir(), 'ch-ui-check-'));
+const DATA = path.join(WORK, 'data');
+const EDGE_PROFILE = path.join(WORK, 'edge-profile');
+const children = [];
+let ws = null;
+let serverProc = null;
+let edgeProc = null;
+let sessionId = null;
+
+function killTree(pid) {
+  return new Promise((resolve) => {
+    if (!pid) { resolve(); return; }
+    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve());
+  });
+}
+async function waitFor(fn, ms = 8000, label = 'condition') {
+  const until = Date.now() + ms;
+  let lastErr = null;
+  while (Date.now() < until) {
+    try { const v = await fn(); if (v) return v; } catch (err) { lastErr = err; }
+    await sleep(100);
+  }
+  throw new Error('timeout waiting for ' + label + (lastErr ? ' (' + lastErr.message + ')' : ''));
+}
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
+  });
+}
+
+let nextId = 0;
+const pending = new Map();
+function cdp(method, params = {}, sid = undefined) {
+  const id = ++nextId;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('CDP timeout ' + method)); }, 10000);
+    pending.set(id, {
+      resolve: (m) => { clearTimeout(timer); resolve(m); },
+      reject: (e) => { clearTimeout(timer); reject(e); },
+    });
+    ws.send(JSON.stringify({ id, method, params, ...(sid ? { sessionId: sid } : {}) }));
+  });
+}
+async function evaluate(expression) {
+  const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
+  if (r.result && r.result.exceptionDetails) {
+    throw new Error('page exception: ' + (r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text || 'unknown'));
+  }
+  return r.result && r.result.result ? r.result.result.value : undefined;
+}
+async function reloadPage() {
+  await cdp('Page.navigate', { url: BASE + '/' }, sessionId);
+  await waitFor(async () => await evaluate(`document.readyState === 'complete' && !!document.getElementById('mark')`), 8000, 'page reload');
+  await sleep(250);
+}
+async function shots(name, clip) {
+  if (!SHOTS) return;
+  const params = { format: 'png', captureBeyondViewport: false };
+  if (clip) params.clip = { ...clip, scale: 2 };
+  const r = await cdp('Page.captureScreenshot', params, sessionId);
+  await fsp.writeFile(path.join(SHOTS, name), Buffer.from(r.result.data, 'base64'));
+  console.log('  shot ' + name);
+}
+
+try {
+  if (SHOTS) await fsp.mkdir(SHOTS, { recursive: true });
+
+  // ---- server -------------------------------------------------------------
+  serverProc = spawn(process.execPath, ['server.js'], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      CATEGORYHOPPER_PORT: String(PORT),
+      TCS_DATA_DIR: DATA,
+      // no GitHub call from a test: a closed local port fails at once
+      CH_UPDATE_API: 'http://127.0.0.1:9/releases/latest',
+      CH_UPDATE_TIMEOUT_MS: '400',
+      CH_UPDATE_SKIP_MS: '0',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  children.push(serverProc.pid);
+  serverProc.stderr.on('data', (d) => { if (process.env.DEBUG) process.stderr.write(d); });
+  const state = await waitFor(async () => {
+    try {
+      const r = await fetch(BASE + '/api/state', { cache: 'no-store' });
+      const j = await r.json();
+      return j.ok ? j : null;
+    } catch { return null; }
+  }, 20000, 'server /api/state');
+  ok('/api/state reports version ' + PKG.version, state.app && state.app.version === PKG.version, JSON.stringify(state.app));
+  console.log('server on ' + BASE);
+
+  // ---- headless Edge over CDP --------------------------------------------
+  const edgeExe = [
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  ].find((p) => fs.existsSync(p));
+  ok('headless Edge is available for the page harness', Boolean(edgeExe));
+  const debugPort = await freePort();
+  edgeProc = spawn(edgeExe, [
+    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--disable-extensions', '--user-data-dir=' + EDGE_PROFILE,
+    '--remote-debugging-port=' + debugPort, 'about:blank',
+  ], { stdio: 'ignore', windowsHide: true });
+  children.push(edgeProc.pid);
+  const version = await waitFor(async () => {
+    try { return await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).json(); } catch { return null; }
+  }, 15000, 'Edge CDP');
+  ws = new WebSocket(version.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = () => reject(new Error('WebSocket open failed'));
+  });
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && pending.has(m.id)) {
+      const p = pending.get(m.id);
+      pending.delete(m.id);
+      if (m.error) p.reject(new Error(m.error.message || 'CDP error'));
+      else p.resolve(m);
+    }
+  };
+  const target = await cdp('Target.createTarget', { url: 'about:blank' });
+  const attached = await cdp('Target.attachToTarget', { targetId: target.result.targetId, flatten: true });
+  sessionId = attached.result.sessionId;
+  await cdp('Runtime.enable', {}, sessionId);
+  await cdp('Page.enable', {}, sessionId);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
+  await reloadPage();
+
+  // ---- 1. theme list names ------------------------------------------------
+  const options = await evaluate(`[...document.querySelectorAll('#accent option')].map(o => [o.value, o.textContent.trim()])`);
+  const values = options.map((o) => o[0]);
+  const labels = options.map((o) => o[1]);
+  ok('theme list has twitch violet and carcocan blood under their new ids',
+    values.includes('twitch-violet') && values.includes('carcosan-blood'));
+  ok('theme list labels read "twitch violet" and "carcosan blood"',
+    labels.includes('twitch violet') && labels.includes('carcosan blood'));
+  ok('old ids and old names are gone from the list',
+    !values.includes('dusk-violet') && !values.includes('ember-amber')
+    && !labels.includes('dusk violet') && !labels.includes('ember amber'));
+  ok('the list still has all eight themes', options.length === 8, String(options.length));
+
+  // ---- 2. colours ---------------------------------------------------------
+  const accentNow = () => evaluate(`(() => {
+    const cs = getComputedStyle(document.documentElement);
+    return { accent: cs.getPropertyValue('--accent').trim(), on: cs.getPropertyValue('--on-accent').trim(),
+             header: getComputedStyle(document.querySelector('header')).backgroundColor,
+             attr: document.documentElement.dataset.accent, select: document.getElementById('accent').value };
+  })()`);
+  await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'twitch-violet'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await sleep(450); // the page transitions colour over 0.3 s
+  let a = await accentNow();
+  ok('twitch violet sets --accent to Twitch purple #9146ff', a.accent === 'rgb(145, 70, 255)' && a.attr === 'twitch-violet', JSON.stringify(a));
+  ok('twitch violet paints the header rgb(145, 70, 255)', a.header === 'rgb(145, 70, 255)', a.header);
+  ok('twitch violet puts white on it', a.on === 'rgb(255, 255, 255)' || a.on === '#ffffff', a.on);
+  const storedViolet = await evaluate(`localStorage.getItem('categoryhopper.accent')`);
+  ok('the picker saves the new id', storedViolet === 'twitch-violet', String(storedViolet));
+
+  await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'carcosan-blood'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await sleep(450);
+  a = await accentNow();
+  ok('carcosan blood keeps the old ember amber colour #fbbf24', a.accent === 'rgb(251, 191, 36)' && a.attr === 'carcosan-blood', JSON.stringify(a));
+
+  // ---- 3. migration of saved old ids --------------------------------------
+  await evaluate(`localStorage.setItem('categoryhopper.accent', 'dusk-violet')`);
+  await reloadPage();
+  a = await accentNow();
+  const violetAfter = await evaluate(`localStorage.getItem('categoryhopper.accent')`);
+  ok('a saved "dusk-violet" opens as Twitch Violet (and is rewritten to the new id)',
+    a.attr === 'twitch-violet' && a.select === 'twitch-violet' && a.accent === 'rgb(145, 70, 255)' && violetAfter === 'twitch-violet',
+    JSON.stringify({ a, violetAfter }));
+
+  await evaluate(`localStorage.setItem('categoryhopper.accent', 'ember-amber')`);
+  await reloadPage();
+  a = await accentNow();
+  const amberAfter = await evaluate(`localStorage.getItem('categoryhopper.accent')`);
+  ok('a saved "ember-amber" opens as Carcosan Blood (and is rewritten to the new id)',
+    a.attr === 'carcosan-blood' && a.select === 'carcosan-blood' && a.accent === 'rgb(251, 191, 36)' && amberAfter === 'carcosan-blood',
+    JSON.stringify({ a, amberAfter }));
+
+  // ---- 4. header logo -----------------------------------------------------
+  const logo = await evaluate(`(async () => {
+    const img = document.querySelector('header .mark img');
+    const wrap = document.querySelector('header .mark');
+    if (!img) return { ok: false };
+    await img.decode().catch(() => {});
+    const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+    const g = c.getContext('2d'); g.drawImage(img, 0, 0, 256, 256);
+    const px = (x, y) => Array.from(g.getImageData(x, y, 1, 1).data);
+    const corner = px(0, 0), corner2 = px(255, 255);
+    const data = g.getImageData(0, 0, 256, 256).data;
+    let white = 0, coloured = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i], gg = data[i + 1], b = data[i + 2], al = data[i + 3];
+      if (al === 0) continue;
+      if (al > 200 && r > 235 && gg > 235 && b > 235) white++;
+      else if (r !== gg || gg !== b) coloured++;
+    }
+    const box = wrap.getBoundingClientRect();
+    return { ok: true, src: img.getAttribute('src'), natural: img.naturalWidth + 'x' + img.naturalHeight,
+      text: wrap.textContent.trim(), tag: wrap.tagName, corner, corner2, white, coloured,
+      w: Math.round(box.width), h: Math.round(box.height) };
+  })()`);
+  ok('header logo is the mark-white image, not the old text glyph',
+    logo.ok && logo.src === '/icons/mark-white.png' && logo.natural === '256x256' && logo.text === '', JSON.stringify(logo));
+  ok('header logo has a transparent background (corners alpha 0)', logo.corner[3] === 0 && logo.corner2[3] === 0, JSON.stringify(logo));
+  ok('header logo pixels are white only -- no purple tile, no colour left',
+    logo.white > 1000 && logo.coloured === 0, 'white=' + logo.white + ' coloured=' + logo.coloured);
+  ok('header logo is clickable artwork about 32 px square', logo.tag === 'BUTTON' && logo.w >= 28 && logo.w <= 40, logo.w + 'x' + logo.h);
+  const appIconKept = await evaluate(`fetch('/icons/icon-512.png').then(r => r.ok)`);
+  ok('the app icon is still shipped as before', appIconKept === true);
+
+  // ---- 5. the easter egg: 17 clicks ---------------------------------------
+  const rainbowState = () => evaluate(`(() => {
+    const cs = getComputedStyle(document.documentElement);
+    return { cls: document.documentElement.classList.contains('rainbow'),
+             accent: cs.getPropertyValue('--accent').trim(),
+             anim: cs.animationName, header: getComputedStyle(document.querySelector('header')).backgroundColor,
+             shadow: getComputedStyle(document.querySelector('header')).boxShadow };
+  })()`);
+  const clickMark = (n) => evaluate(`(() => { const m = document.getElementById('mark'); for (let i = 0; i < ${n}; i++) m.click(); return 0; })()`);
+
+  // clean starting point: hopper orange, no rainbow
+  await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'hopper-orange'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  if (await evaluate(`document.documentElement.classList.contains('rainbow')`)) await clickMark(17);
+
+  await clickMark(16);
+  let r = await rainbowState();
+  ok('16 clicks: nothing happens', r.cls === false && r.anim === 'none', JSON.stringify(r));
+  await clickMark(1);
+  await sleep(450); // the header colour transitions over 0.3 s
+  r = await rainbowState();
+  ok('17th click: html.rainbow is on', r.cls === true, JSON.stringify(r));
+  ok('rainbow mode runs the slow animation', r.anim === 'rainbow-accent', r.anim);
+  const dur = await evaluate(`getComputedStyle(document.documentElement).animationDuration`);
+  ok('the cycle is slow (12 s)', dur === '12s', dur);
+  const firstAccent = r.accent, firstHeader = r.header;
+  // the header follows --accent through its 0.3 s colour transition, so while
+  // the accent is animating it trails a frame or two behind; both must have
+  // left the static hopper orange.
+  ok('rainbow mode tints the header with the animated accent',
+    firstAccent !== 'rgb(255, 70, 18)' && firstHeader !== 'rgb(255, 70, 18)',
+    firstAccent + ' / ' + firstHeader);
+  ok('rainbow mode adds a neon glow on the header', r.shadow !== 'none' && r.shadow.includes('28px'), r.shadow);
+  await sleep(1400);
+  r = await rainbowState();
+  ok('the colour moves on its own (different after 1.4 s)',
+    r.accent !== firstAccent && r.header !== firstHeader, firstAccent + ' -> ' + r.accent);
+
+  await clickMark(16);
+  r = await rainbowState();
+  ok('33 clicks: still on', r.cls === true);
+  await clickMark(1);
+  await sleep(450);
+  r = await rainbowState();
+  ok('34th click: rainbow mode is off', r.cls === false && r.anim === 'none', JSON.stringify(r));
+  const back = await accentNow();
+  ok('after 34 clicks the chosen accent is back',
+    back.accent === 'rgb(255, 70, 18)' && back.header === 'rgb(255, 70, 18)', JSON.stringify(back));
+
+  // ---- 6. prefers-reduced-motion ------------------------------------------
+  await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }, sessionId);
+  await clickMark(17);
+  await sleep(450);
+  r = await rainbowState();
+  ok('prefers-reduced-motion: rainbow on, animation stopped', r.cls === true && r.anim === 'none', JSON.stringify(r));
+  ok('prefers-reduced-motion: one still rainbow colour (hsl(270 100% 70%))', r.accent === 'rgb(179, 102, 255)', r.accent);
+  await cdp('Emulation.setEmulatedMedia', { features: [] }, sessionId);
+  await clickMark(17);
+  r = await rainbowState();
+  ok('rainbow off again after the reduced-motion check', r.cls === false);
+
+  // ---- 7. screenshots for Dolac -------------------------------------------
+  if (SHOTS) {
+    // header with the white logo, on the default instrument colour
+    await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'hopper-orange'; s.dispatchEvent(new Event('change', { bubbles: true })); document.documentElement.classList.remove('rainbow'); })()`);
+    await sleep(400);
+    await shots('01-header-white-logo.png', { x: 0, y: 0, width: 1280, height: 120 });
+    await shots('02-page-default.png');
+
+    // the theme list, expanded so every name is visible, on Twitch Violet
+    await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'twitch-violet'; s.dispatchEvent(new Event('change', { bubbles: true })); s.size = 9; s.style.position = 'fixed'; s.style.top = '56px'; s.style.left = '640px'; s.style.zIndex = '9999'; s.style.background = 'var(--panel)'; s.style.color = 'var(--text)'; })()`);
+    await sleep(400);
+    await shots('03-theme-list-twitch-violet-carcosan-blood.png');
+    await evaluate(`(() => { const s = document.getElementById('accent'); s.size = 0; s.style = ''; })()`);
+
+    // rainbow easter egg, mid-cycle, on the default accent
+    await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'hopper-orange'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await clickMark(17);
+    await sleep(900);
+    await shots('04-rainbow-easter-egg.png');
+    await sleep(2500);
+    await shots('05-rainbow-easter-egg-later.png', { x: 0, y: 0, width: 1280, height: 120 });
+    await clickMark(17);
+  }
+} catch (err) {
+  fail++;
+  console.log('  FAIL harness aborted  -> ' + (err && err.stack ? err.stack : err));
+} finally {
+  try { if (ws) ws.close(); } catch { /* closed */ }
+  for (const pid of children.reverse()) await killTree(pid);
+  await sleep(300);
+  await fsp.rm(WORK, { recursive: true, force: true }).catch(() => {});
+  const still = await new Promise((resolve) => {
+    const s = net.connect(PORT, '127.0.0.1');
+    s.once('connect', () => { s.destroy(); resolve(true); });
+    s.once('error', () => resolve(false));
+    setTimeout(() => { s.destroy(); resolve(false); }, 500);
+  });
+  if (still) { fail++; console.log('  FAIL port ' + PORT + ' still listening after cleanup'); }
+  console.log('\n' + pass + ' passed, ' + fail + ' failed');
+  process.exit(fail ? 1 : 0);
+}

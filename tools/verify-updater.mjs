@@ -32,6 +32,11 @@ function ok(name, cond, detail = '') {
 }
 
 const BASE = await fsp.mkdtemp(path.join(os.tmpdir(), 'ch-updater-proof-'));
+// The "newer release" this proof hands the running app: next minor after the
+// version in package.json, so it stays newer as the app's version moves on.
+const RUNNING = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+const [MAJ, MIN] = RUNNING.split('.').map(Number);
+const NEXT = `${MAJ}.${Number.isFinite(MIN) ? MIN + 1 : 1}.0`;
 const INSTALLER_BYTES = Buffer.from('MZ fake installer bytes for the download proof\n'.repeat(20));
 const INSTALLER_SHA = crypto.createHash('sha256').update(INSTALLER_BYTES).digest('hex');
 
@@ -245,10 +250,10 @@ async function pendingCase(name, setup, args) {
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
-        tag_name: 'v2.2.0',
-        html_url: 'https://github.com/Dolac84/CategoryHopper/releases/tag/v2.2.0',
+        tag_name: 'v' + NEXT,
+        html_url: 'https://github.com/Dolac84/CategoryHopper/releases/tag/v' + NEXT,
         assets: [{
-          name: 'CategoryHopper-2.2.0-setup-win64.exe',
+          name: 'CategoryHopper-' + NEXT + '-setup-win64.exe',
           browser_download_url: `http://127.0.0.1:${s.address().port}/installer.exe`,
           size: cmdBytes.length,
           digest: 'sha256:' + cmdSha,
@@ -294,7 +299,7 @@ async function pendingCase(name, setup, args) {
     const answer = await apply.json();
     ok('POST /api/update/apply downloads, verifies, answers 200 and hands off',
       check.available === true && apply.status === 200 && answer.ok === true
-      && answer.restarting === true && answer.version === '2.2.0'
+      && answer.restarting === true && answer.version === NEXT
       && answer.verified === 'size+sha256' && Number.isInteger(answer.updaterPid));
     await waitFor(() => exited, 8000, 'server exit after apply');
     ok('the app exits after answering so the installer can replace its files', exited);

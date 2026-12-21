@@ -42,9 +42,16 @@ html[data-accent="signal-teal"]    { --accent: #14b8a6; --on-accent: #000000; }
 html[data-accent="cold-cyan"]      { --accent: #38bdf8; --on-accent: #000000; }
 html[data-accent="plasma-magenta"] { --accent: #f472b6; --on-accent: #000000; }
 html[data-accent="acid-lime"]      { --accent: #a3e635; --on-accent: #000000; }
-html[data-accent="dusk-violet"]    { --accent: #a78bfa; --on-accent: #000000; }
-html[data-accent="ember-amber"]    { --accent: #fbbf24; --on-accent: #000000; }
+/* Twitch's own purple (#9146FF, the same one the icon's tile is drawn with)
+ * with white on it, as Twitch's own header does. */
+html[data-accent="twitch-violet"]  { --accent: #9146ff; --on-accent: #ffffff; }
+html[data-accent="carcosan-blood"] { --accent: #fbbf24; --on-accent: #000000; }
 html[data-accent="burnt-rose"]     { --accent: #d9576e; --on-accent: #000000; }
+/* 2.1.1 and older saved these two under their old names; app.js rewrites the
+ * saved id on load, and these two lines keep a page that still carries the old
+ * attribute coloured the way it always was. */
+html[data-accent="dusk-violet"]    { --accent: #9146ff; --on-accent: #ffffff; }
+html[data-accent="ember-amber"]    { --accent: #fbbf24; --on-accent: #000000; }
 
 :root { --accent-ink: var(--accent); }
 [data-theme="light"] { --accent-ink: color-mix(in srgb, var(--accent) 58%, #000); }
@@ -76,7 +83,22 @@ header {
   padding: 0 var(--space-md);
 }
 
-header .mark { color: var(--on-accent); font-size: 26px; line-height: 1; }
+/* the bunny + Twitch mark, white with no tile, so the header colour shows
+ * through it. It is a button so the 17-click easter egg is reachable by
+ * keyboard too, but it is dressed as plain artwork. */
+header .mark {
+  display: block;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: default;
+  line-height: 0;
+}
+header .mark img { display: block; width: 100%; height: 100%; pointer-events: none; }
 header .title { color: var(--on-accent); font-weight: 300; font-size: 20px; letter-spacing: 0.01em; }
 header .ver { color: var(--on-accent); font-weight: 300; font-size: 20px; opacity: 0.6; margin-left: auto; }
 
@@ -446,4 +468,59 @@ footer {
   .games li button { grid-column: 2; justify-self: start; }
   .games li.suggestRow { padding-left: 0; }
   input[type="text"] { width: 100%; }
+}
+
+/* ---- rainbow easter egg ------------------------------------------------
+ * 17 clicks on the bunny logo add html.rainbow; 17 more take it off. Every
+ * coloured thing in the app reads --accent, so registering --accent as a
+ * colour lets one slow animation turn all of them (header, buttons, chips,
+ * switch, focus rings, links, warn text) through the rainbow together, with
+ * a neon glow on the things that carry it. The lightness is held at 70% so
+ * the black --on-accent text stays readable on every hue. */
+
+@property --accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #ff4612;
+}
+
+@keyframes rainbow-accent {
+  0%   { --accent: hsl(0 100% 70%); }
+  8.3% { --accent: hsl(30 100% 70%); }
+  16.7%{ --accent: hsl(60 100% 70%); }
+  25%  { --accent: hsl(90 100% 70%); }
+  33.3%{ --accent: hsl(120 100% 70%); }
+  41.7%{ --accent: hsl(150 100% 70%); }
+  50%  { --accent: hsl(180 100% 70%); }
+  58.3%{ --accent: hsl(210 100% 70%); }
+  66.7%{ --accent: hsl(240 100% 70%); }
+  75%  { --accent: hsl(270 100% 70%); }
+  83.3%{ --accent: hsl(300 100% 70%); }
+  91.7%{ --accent: hsl(330 100% 70%); }
+  100% { --accent: hsl(360 100% 70%); }
+}
+
+html.rainbow {
+  --on-accent: #000000;
+  animation: rainbow-accent 12s linear infinite;
+}
+html.rainbow header { box-shadow: 0 4px 28px 0 color-mix(in srgb, var(--accent) 80%, transparent); }
+html.rainbow header .mark { filter: drop-shadow(0 0 5px #fff) drop-shadow(0 0 10px var(--accent)); }
+html.rainbow button.primary,
+html.rainbow .chip[aria-pressed="true"],
+html.rainbow .switch[aria-checked="true"] .knob::after {
+  box-shadow: 0 0 18px 2px color-mix(in srgb, var(--accent) 85%, transparent);
+}
+html.rainbow .tabs .tab[aria-selected="true"] { text-shadow: 0 0 14px var(--accent); }
+html.rainbow a,
+html.rainbow .note.warn { text-shadow: 0 0 10px var(--accent); }
+html.rainbow .updateCard { box-shadow: 0 0 26px 2px color-mix(in srgb, var(--accent) 75%, transparent); }
+
+/* A slow rainbow is still motion: with reduced motion asked for, the
+ * rainbow stays but holds still on violet instead of cycling. */
+@media (prefers-reduced-motion: reduce) {
+  html.rainbow {
+    animation: none;
+    --accent: hsl(270 100% 70%);
+  }
 }
