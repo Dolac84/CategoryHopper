@@ -3,8 +3,22 @@
 Sets your Twitch category to whatever Steam game you are playing. That is the
 whole app: no roulette, no library browser, no stats.
 
-Version 2.2.2. One exe carries the app and its Node runtime, and owns a real
+Version 2.3.0. One exe carries the app and its Node runtime, and owns a real
 window with no browser toolbar.
+
+New in 2.3.0:
+
+- **a new rabbit-tech mascot.** The old white running rabbit and Twitch glyph
+  are replaced by a head-only rabbit sticker in the rabbit-tech style: cream
+  fill, black line, thick white keyline, two blade ears and the canonical
+  slash / X / arc face, wearing a Twitch-violet (`#9146FF`) headset with one
+  ear cup and a boom mic. The header mark is now vector SVG
+  (`public/icons/mark.svg`), so it stays crisp at the 40 px bar size and at any
+  zoom, and still reads on every accent colour and on the light theme. The app
+  icon is redrawn from the same mascot on the Twitch-violet tile
+  (`assets/CategoryHopper-icon.svg`), and the icons are rendered from it.
+- The style is referenced from rabbit inc.'s sticker pack; it is unofficial
+  artwork, not rabbit's and not endorsed by them.
 
 New in 2.2.2:
 

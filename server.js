@@ -46,7 +46,7 @@ const updateCheck = require('./update-check');
 const updater = require('./updater');
 
 const APP_NAME = 'CategoryHopper';
-const VERSION = '2.2.2';
+const VERSION = '2.3.0';
 
 // In the packaged app the launcher owns CategoryHopper.exe and unpacks this app
 // into <installDir>\runtime\app. The launcher passes the install folder, so an
@@ -937,14 +937,14 @@ async function handle(req, res) {
       const html = await fs.readFile(path.join(ROOT, 'public', 'offline.html'), 'utf8');
       return text(res, 200, html);
     }
-    if (p.startsWith('/icons/') && req.method === 'GET' && /^\/icons\/[\w.-]+\.(png|ico)$/.test(p)) {
+    if (p.startsWith('/icons/') && req.method === 'GET' && /^\/icons\/[\w.-]+\.(png|ico|svg)$/.test(p)) {
       // Only the icons the app ships, by exact name: no path traversal, no
       // arbitrary file reads dressed up as a picture request.
       const f = path.join(ROOT, 'public', 'icons', path.basename(p));
       try {
         const img = await fs.readFile(f);
         res.writeHead(200, {
-          'Content-Type': /\.ico$/i.test(p) ? 'image/x-icon' : 'image/png',
+          'Content-Type': /\.ico$/i.test(p) ? 'image/x-icon' : /\.svg$/i.test(p) ? 'image/svg+xml' : 'image/png',
           'Cache-Control': 'public, max-age=86400',
           'Content-Length': img.length,
         });
