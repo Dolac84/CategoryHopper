@@ -362,6 +362,56 @@ try {
   await sleep(450);
   await evaluate(`(() => { document.getElementById('sbProbe').remove(); return 0; })()`);
 
+  // ---- 4c. 2026-12 (2.4.0): startup, minimize on close, OBS live state ----
+  const newUi = await evaluate(`(() => {
+    const $id = (id) => document.getElementById(id);
+    const has = (id) => !!$id(id);
+    return {
+      present: ['startupToggle','minimizeToggle','obsFollowToggle','obsHost','obsPort','obsPassword','obsSave','obsStatus','watchObs','quitBtn'].every(has),
+      startupChecked: $id('startupToggle') && $id('startupToggle').getAttribute('aria-checked'),
+      minimizeChecked: $id('minimizeToggle') && $id('minimizeToggle').getAttribute('aria-checked'),
+      obsChecked: $id('obsFollowToggle') && $id('obsFollowToggle').getAttribute('aria-checked'),
+      host: $id('obsHost') && $id('obsHost').value,
+      port: $id('obsPort') && $id('obsPort').value,
+      pwType: $id('obsPassword') && $id('obsPassword').type,
+      obsStatus: $id('obsStatus') && $id('obsStatus').textContent,
+      windowFine: $id('windowFine') && $id('windowFine').textContent,
+    };
+  })()`);
+  ok('2.4.0 controls exist: launch at startup, minimize on close, OBS group, quit',
+    newUi.present && newUi.pwType === 'password', JSON.stringify(newUi));
+  ok('the new switches start off; OBS host/port default to 127.0.0.1:4455',
+    newUi.startupChecked === 'false' && newUi.minimizeChecked === 'false' && newUi.obsChecked === 'false'
+      && newUi.host === '127.0.0.1' && newUi.port === '4455', JSON.stringify(newUi));
+  ok('the OBS status line starts with follow off', /OBS follow is off/.test(newUi.obsStatus || ''), newUi.obsStatus);
+  ok('a source run says launch at startup needs the packaged exe',
+    /running from source/.test(newUi.windowFine || ''), newUi.windowFine);
+
+  // minimize on close: click -> POST /api/window-settings -> saved -> switch on
+  await evaluate(`document.getElementById('minimizeToggle').click()`);
+  await waitFor(async () => await evaluate(`document.getElementById('minimizeToggle').getAttribute('aria-checked') === 'true'`), 6000, 'minimize on close on');
+  const minSaved = await evaluate(`fetch('/api/settings').then(r => r.json()).then(j => j.window)`);
+  ok('minimize on close is saved by the server (settings.json / /api/settings)',
+    minSaved && minSaved.minimizeOnClose === true, JSON.stringify(minSaved));
+  // launch at startup from a source server: honest refusal, switch stays off
+  await evaluate(`document.getElementById('startupToggle').click()`);
+  await waitFor(async () => await evaluate(`/packaged CategoryHopper\\.exe|running from source/.test(document.getElementById('windowFine').textContent)`), 6000, 'startup refusal shown');
+  const startupAfter = await evaluate(`({ checked: document.getElementById('startupToggle').getAttribute('aria-checked'), fine: document.getElementById('windowFine').textContent })`);
+  ok('clicking launch at startup from source shows the reason and leaves the switch off',
+    startupAfter.checked === 'false', JSON.stringify(startupAfter));
+
+  // OBS follow with nothing on 127.0.0.1:4455: honest "not connected", never blocks the page
+  await evaluate(`document.getElementById('obsFollowToggle').click()`);
+  await waitFor(async () => await evaluate(`document.getElementById('obsFollowToggle').getAttribute('aria-checked') === 'true'`), 6000, 'OBS follow on');
+  await waitFor(async () => await evaluate(`/OBS: (not connected|connecting)/.test(document.getElementById('obsStatus').textContent)`), 12000, 'OBS not-connected status');
+  const obsUi = await evaluate(`({ status: document.getElementById('obsStatus').textContent, watch: document.getElementById('watchState').textContent, follow: document.getElementById('obsFollowToggle').getAttribute('aria-checked') })`);
+  ok('OBS with nothing listening reads "not connected" (or connecting), honestly',
+    /OBS: (not connected|connecting)/.test(obsUi.status), JSON.stringify(obsUi));
+  ok('the watcher toggle is still usable while OBS is not connected', obsUi.follow === 'true');
+  // and back off so the rest of the page is in its normal state
+  await evaluate(`document.getElementById('obsFollowToggle').click()`);
+  await waitFor(async () => await evaluate(`document.getElementById('obsFollowToggle').getAttribute('aria-checked') === 'false'`), 6000, 'OBS follow off');
+
   // ---- 5. the easter egg: 17 clicks ---------------------------------------
   const rainbowState = () => evaluate(`(() => {
     const cs = getComputedStyle(document.documentElement);
@@ -507,6 +557,16 @@ try {
     await evaluate(`document.getElementById('theme').click()`);
     await evaluate(`(() => { const s = document.getElementById('accent'); s.value = 'hopper-orange'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     await sleep(450);
+
+    // 2.4.0: the watcher + OBS live state block, and the "this PC" block
+    await evaluate(`document.querySelector('#obsBlock').scrollIntoView({ block: 'start' })`);
+    await sleep(350);
+    await shots('11-obs-live-state-settings.png');
+    await evaluate(`document.querySelector('#windowBlock').scrollIntoView({ block: 'start' })`);
+    await sleep(350);
+    await shots('12-launch-at-startup-minimize-on-close.png');
+    await evaluate(`window.scrollTo(0, 0)`);
+    await sleep(250);
   }
 } catch (err) {
   fail++;

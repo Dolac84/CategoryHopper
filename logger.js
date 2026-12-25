@@ -63,7 +63,7 @@ function createLogger(opts = {}) {
    */
   function scrub(text) {
     return String(text == null ? '' : text)
-      .replace(/((?:access|refresh|id|code)?_?token|client_secret|code|authorization)(["']?\s*[:=]\s*["']?)([^\s"'&,;}]+)/gi,
+      .replace(/((?:access|refresh|id|code)?_?token|client_secret|code|authorization|obs_?password|password|passwd)(["']?\s*[:=]\s*["']?)([^\s"'&,;}]+)/gi,
         (_m, key, sep) => key + sep + '[redacted]')
       .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/g, 'Bearer [redacted]')
       .replace(/\b[A-Za-z0-9_-]{34,}\b/g, '[redacted]');

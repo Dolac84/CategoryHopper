@@ -1,6 +1,6 @@
 [package]
 name = "categoryhopper"
-version = "2.3.2"
+version = "2.4.0"
 edition = "2021"
 license = "MIT"
 description = "CategoryHopper: sets a Twitch channel's category to the Steam game that is running."
@@ -23,6 +23,19 @@ lzma-rs = { version = "0.3", default-features = false }
 # and event loop; both are pure Rust and need no installed Node or browser SDK.
 tao = "0.38"
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+
+[target.'cfg(windows)'.dependencies]
+# 2.4.0: the notification-area tray icon (Shell_NotifyIconW, the popup menu,
+# ShowWindow). windows-sys 0.61 is already in the tree through tao/wry, so no
+# new crate is compiled - only a few more of its Win32 bindings.
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 [build-dependencies]
 # Embeds the .ico and version strings into CategoryHopper.exe.

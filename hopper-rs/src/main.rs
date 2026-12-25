@@ -1,5 +1,5 @@
 // ===========================================================================
-// CategoryHopper 2.3.2 — the native entry point
+// CategoryHopper 2.4.0 — the native entry point
 // ===========================================================================
 //
 // This exe replaces `node server.js`. It carries, inside itself:
@@ -42,6 +42,17 @@
 //   window stays freely resizable (minimum MIN_WINDOW). The Edge fallback
 //   window takes the same size on its command line.
 //
+// 2.4.0: a notification-area tray icon (src/tray.rs) and "minimize on close".
+//   Every close re-reads data\settings.json: with minimizeOnClose on, the X
+//   hides the window (ShowWindow SW_HIDE) and tells the server /api/tray
+//   {"hidden":true} so the presence watchdog does not stop the server; the app
+//   and its Node server keep running. The tray menu's Open shows the window
+//   again and the tray's Exit ends the job for real. With the setting off the
+//   close behaves exactly as in 2.1.1 (job ended, server and port gone).
+//   The tray lives on its own thread and only talks to the event loop through
+//   EventLoopProxy (UserEvent::Tray). The Edge fallback window has no tray:
+//   minimize-on-close applies to the native WebView2 window.
+//
 // Flags:
 //   --no-open   start the server but do not open the app window (testing)
 //   --check     start, wait for /api/state to answer, exit 0 or 1
@@ -70,8 +81,11 @@ use std::time::{Duration, Instant};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::platform::windows::WindowExtWindows;
 use tao::window::{Icon, WindowBuilder};
 use wry::WebViewBuilder;
+
+mod tray;
 
 const APP_NAME: &str = "CategoryHopper";
 const WINDOW_TITLE: &str = "CategoryHopper";
@@ -80,6 +94,7 @@ const WINDOW_ICON_SIZE: u32 = 256;
 
 enum UserEvent {
     ServerExited,
+    Tray(tray::TrayCommand),
 }
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_PORT: u16 = 4780;
@@ -253,6 +268,29 @@ fn json_string(text: &str, key: &str) -> Option<String> {
     let rest = rest.strip_prefix('"')?;
     let end = rest.find('"')?;
     Some(rest[..end].to_string())
+}
+
+/// Pull `"key": true|false` out of a tiny flat JSON object. 2.4.0: the
+/// launcher reads "minimizeOnClose" from data\settings.json on every close.
+fn json_bool(text: &str, key: &str) -> Option<bool> {
+    let at = text.find(&format!("\"{key}\""))? + key.len() + 2;
+    let rest = text[at..].trim_start().strip_prefix(':')?.trim_start();
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// True when the user asked for closing the window to hide it to the tray.
+/// A missing file or key means off, which is exactly the 2.1.1 behaviour.
+fn minimize_on_close(data: &Path) -> bool {
+    std::fs::read_to_string(data.join("settings.json"))
+        .ok()
+        .and_then(|t| json_bool(&t, "minimizeOnClose"))
+        .unwrap_or(false)
 }
 
 /// True while the app has handed this exit to a staged updater that is still
@@ -577,6 +615,33 @@ fn run_webview(
     };
 
     log_line(data, &format!("WebView2 window owns {url}"));
+
+    // 2.4.0: the tray icon, on its own thread; its commands come back to this
+    // loop through the proxy. The window handle is just an isize, so the loop
+    // closure can show and hide the window without borrowing `window`.
+    let hwnd_raw = window.hwnd() as isize;
+    let (tray_cmd_tx, tray_cmd_rx) = std::sync::mpsc::channel::<tray::TrayCommand>();
+    let tray_proxy = proxy.clone();
+    std::thread::spawn(move || {
+        while let Ok(cmd) = tray_cmd_rx.recv() {
+            if tray_proxy.send_event(UserEvent::Tray(cmd)).is_err() {
+                break;
+            }
+        }
+    });
+    let mut tray = match tray::start(port, tray_cmd_tx) {
+        Ok(h) => {
+            log_line(data, "tray icon added (menu: open, start/stop watcher, exit)");
+            Some(h)
+        }
+        Err(why) => {
+            // A private desktop (CreateDesktop) has no Explorer taskbar, so
+            // Shell_NotifyIconW fails there; on the normal desktop it succeeds.
+            log_line(data, &format!("could not add the tray icon ({why}); minimising to the tray has no icon to return by"));
+            None
+        }
+    };
+
     if let Some(mut c) = child {
         std::thread::spawn(move || {
             let _ = c.wait();
@@ -584,8 +649,8 @@ fn run_webview(
         });
     }
 
-    // `run` never returns; keeping `window` and `webview` in this scope keeps
-    // them alive for the life of the loop.
+    // Keeping `window` and `webview` in this scope keeps them alive for the
+    // life of the loop.
     //
     // The last size seen in a Resized event is kept in logical pixels (the
     // event is physical, so it is divided by the current scale factor) and
@@ -613,16 +678,44 @@ fn run_webview(
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                // Remember how big the window was, then stop the server now,
-                // not eventually - unless the server left to let an update run.
                 save_window_size(&data_dir, last_size.0, last_size.1);
-                if updater_takeover(&data_dir) {
-                    clear_kill_on_close(job as *mut c_void);
+                // 2.4.0: the X hides the window to the tray while the setting is
+                // on; the job, the server and the port stay. Off = 2.1.1: stop
+                // the server now, not eventually - unless an update is running.
+                if minimize_on_close(&data_dir) {
+                    hide_main_window(hwnd_raw, port);
+                    log_line(&data_dir, "window closed to the tray (minimize on close is on)");
                 } else {
-                    end_job(job as *mut c_void);
+                    if updater_takeover(&data_dir) {
+                        clear_kill_on_close(job as *mut c_void);
+                    } else {
+                        end_job(job as *mut c_void);
+                    }
+                    if let Some(mut t) = tray.take() {
+                        t.shutdown();
+                    }
+                    *control_flow = ControlFlow::Exit;
                 }
-                *control_flow = ControlFlow::Exit;
             }
+            Event::UserEvent(UserEvent::Tray(cmd)) => match cmd {
+                tray::TrayCommand::Open => {
+                    show_main_window(hwnd_raw, port);
+                    log_line(&data_dir, "window shown from the tray");
+                }
+                tray::TrayCommand::Exit => {
+                    save_window_size(&data_dir, last_size.0, last_size.1);
+                    log_line(&data_dir, "exit from the tray menu");
+                    if updater_takeover(&data_dir) {
+                        clear_kill_on_close(job as *mut c_void);
+                    } else {
+                        end_job(job as *mut c_void);
+                    }
+                    if let Some(mut t) = tray.take() {
+                        t.shutdown();
+                    }
+                    *control_flow = ControlFlow::Exit;
+                }
+            },
             Event::UserEvent(UserEvent::ServerExited) => {
                 // The server exits 400 ms after answering the update request, so
                 // by now pending.json names the staged updater. Killing the job
@@ -632,6 +725,9 @@ fn run_webview(
                 } else {
                     end_job(job as *mut c_void);
                 }
+                if let Some(mut t) = tray.take() {
+                    t.shutdown();
+                }
                 *control_flow = ControlFlow::Exit;
             }
             _ => {}
@@ -639,9 +735,53 @@ fn run_webview(
     })
 }
 
+/// Show the native window again (tray "Open"). SW_RESTORE brings it back from
+/// minimized; SW_SHOW covers hidden. Best effort.
+fn show_main_window(hwnd: isize, port: u16) {
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+        let h = hwnd as *mut c_void;
+        ShowWindow(h, SW_SHOW);
+        ShowWindow(h, SW_RESTORE);
+        SetForegroundWindow(h);
+    }
+    tray::tell_server_tray(port, false);
+}
+
+/// Hide the native window to the tray and tell the server so its presence
+/// watchdog does not take the hidden window for a closed app.
+fn hide_main_window(hwnd: isize, port: u16) {
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        ShowWindow(hwnd as *mut c_void, SW_HIDE);
+    }
+    tray::tell_server_tray(port, true);
+}
+
 /// End the job on the way out, unless the exit is an update handoff: the staged
 /// updater is a child of the server and therefore lives in this job, so ending
 /// it would kill the very process that is about to run the installer.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimize_on_close_reads_the_setting_robustly() {
+        assert_eq!(json_bool("{\"minimizeOnClose\":true}", "minimizeOnClose"), Some(true));
+        assert_eq!(json_bool("{\"minimizeOnClose\": false}", "minimizeOnClose"), Some(false));
+        assert_eq!(json_bool("{\n  \"defaultCategory\": \"gamesDemos\",\n  \"minimizeOnClose\": true,\n  \"watchOn\": false\n}", "minimizeOnClose"), Some(true));
+        assert_eq!(json_bool("{\"launchAtStartup\":true}", "minimizeOnClose"), None);
+        // A missing file or key means off: the 2.1.1 close behaviour.
+        let dir = std::env::temp_dir().join(format!("ch-prefs-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::remove_file(dir.join("settings.json"));
+        assert_eq!(minimize_on_close(&dir), false);
+        std::fs::write(dir.join("settings.json"), "{\"minimizeOnClose\":true}").unwrap();
+        assert_eq!(minimize_on_close(&dir), true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 fn finish_with_job(job: *mut c_void, data: &Path) {
     if updater_takeover(data) {
         log_line(

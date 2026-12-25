@@ -365,6 +365,35 @@ try {
       assert.ok(/authorize/i.test(b.error), 'got: ' + b.error);
     });
 
+    await okAsync('/api/state reports the 2.4.0 window and OBS settings (and never a password)', async () => {
+      const b = await (await fetch(URL_BASE + '/api/state')).json();
+      assert.equal(b.window.minimizeOnClose, false);
+      assert.equal(b.window.launchAtStartup, false);
+      assert.equal(typeof b.window.startupAvailable, 'boolean');
+      assert.equal(b.obs.follow, false);
+      assert.equal(b.obs.host, '127.0.0.1');
+      assert.equal(b.obs.port, 4455);
+      assert.equal(b.obs.hasPassword, false);
+      assert.equal(b.obs.connection, 'off');
+      assert.equal(b.obs.live, null);
+      assert.equal('password' in b.obs, false);
+      assert.ok(/OBS follow is off/.test(b.obs.status), b.obs.status);
+    });
+
+    await okAsync('the page carries the 2.4.0 controls and the script talks to their routes', async () => {
+      const html = await (await fetch(URL_BASE + '/')).text();
+      for (const id of ['startupToggle', 'minimizeToggle', 'obsFollowToggle', 'obsHost', 'obsPort', 'obsPassword', 'obsSave', 'obsStatus', 'watchObs', 'quitBtn']) {
+        assert.ok(html.includes('id="' + id + '"'), 'index.html is missing #' + id);
+      }
+      assert.ok(/launch at windows startup/i.test(html), 'startup label missing');
+      assert.ok(/minimize on close/i.test(html), 'minimize-on-close label missing');
+      assert.ok(/follow OBS live state|obs live state/i.test(html), 'OBS group missing');
+      const js = await (await fetch(URL_BASE + '/app.js')).text();
+      assert.ok(js.includes('/api/window-settings'), 'app.js never calls /api/window-settings');
+      assert.ok(js.includes('/api/obs'), 'app.js never calls /api/obs');
+      assert.ok(js.includes('/api/quit'), 'app.js never calls /api/quit');
+    });
+
     await okAsync('the default category defaults to games + demos and persists a change', async () => {
       let b = await (await fetch(URL_BASE + '/api/state')).json();
       assert.equal(b.defaultCategory.key, 'gamesDemos');
@@ -576,6 +605,17 @@ ok('a token-shaped key=value pair is redacted', () => {
   const e = ring.log('refresh_token=AbCdEf1234567890&access_token=ZzYy998877');
   assert.equal(/AbCdEf1234567890/.test(e.text), false, e.text);
   assert.equal(/ZzYy998877/.test(e.text), false, e.text);
+});
+ok('2.4.0: an OBS password (key=value or JSON) is redacted too', () => {
+  const ring = logMod.createLogger({ cap: 5 });
+  const a = ring.log('obs_password=SuperSecret123&password: hunter2xyz');
+  assert.equal(/SuperSecret123/.test(a.text), false, a.text);
+  assert.equal(/hunter2xyz/.test(a.text), false, a.text);
+  const b = ring.log('{"password":"anotherSecret99"}');
+  assert.equal(/anotherSecret99/.test(b.text), false, b.text);
+  // A plain sentence that merely uses the word is left alone.
+  const c = ring.log('OBS requires a password (Tools -> WebSocket Server Settings)');
+  assert.equal(c.text, 'OBS requires a password (Tools -> WebSocket Server Settings)');
 });
 
 console.log('\nsteam art addresses\n');

@@ -10,14 +10,14 @@
 <link rel="icon" href="/icons/icon-48.png" sizes="48x48" type="image/png">
 <link rel="icon" href="/icons/icon-192.png" sizes="192x192" type="image/png">
 <link rel="apple-touch-icon" href="/icons/icon-192.png">
-<link rel="stylesheet" href="/styles.css?v=2.3.2">
+<link rel="stylesheet" href="/styles.css?v=2.4.0">
 </head>
 <body>
 
 <div id="offlineBar">CategoryHopper cannot reach its local server. start.bat on the PC that runs it, then reload.</div>
 
 <header>
-  <button class="mark" id="mark" type="button" aria-label="bunny logo"><img src="/icons/mark.svg?v=2.3.2" alt="" draggable="false"></button>
+  <button class="mark" id="mark" type="button" aria-label="bunny logo"><img src="/icons/mark.svg?v=2.4.0" alt="" draggable="false"></button>
   <span class="title" style="text-transform: none">CategoryHopper</span>
   <span class="ver" id="ver"></span>
   <label class="accentPick" title="accent colour">
@@ -84,6 +84,72 @@
       off: nothing is watched and nothing is sent automatically. you pick below, or you do
       nothing and your category stays exactly where it is.
     </p>
+    <p class="fine" id="watchObs"></p>
+  </section>
+
+  <!-- ------------------------------------------------ 2b. obs live state -->
+  <section class="block" id="obsBlock">
+    <h2>obs live state</h2>
+    <p class="lede">
+      when OBS Studio goes live, the watcher turns on by itself; when the stream ends, it turns
+      off again. while you are live you can still flip the watcher by hand — it stays where you
+      put it until the next time you go live.
+    </p>
+    <div class="row">
+      <button id="obsFollowToggle" class="switch" type="button" role="switch" aria-checked="false">
+        <span class="knob"></span>
+        <span id="obsFollowWord">off</span>
+      </button>
+      <span class="note" id="obsStatus">OBS follow is off — the watcher stays under your control.</span>
+    </div>
+    <div class="row obsFields">
+      <label class="field"><span class="sr">OBS host</span>
+        <input id="obsHost" type="text" value="127.0.0.1" autocomplete="off" spellcheck="false" aria-label="OBS websocket host">
+      </label>
+      <label class="field"><span class="sr">OBS port</span>
+        <input id="obsPort" type="text" value="4455" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="OBS websocket port">
+      </label>
+      <label class="field"><span class="sr">OBS password</span>
+        <input id="obsPassword" type="password" placeholder="password" autocomplete="new-password" spellcheck="false" aria-label="OBS websocket password">
+      </label>
+      <button id="obsSave" type="button">save OBS</button>
+      <span class="note" id="obsNote"></span>
+    </div>
+    <p class="fine">
+      OBS → tools → WebSocket server settings → enable WebSocket server. the port is 4455
+      unless you changed it. the password is stored encrypted on this PC (data\obs.enc, the
+      same scheme as the twitch link) — never in settings.json, never in the console.
+    </p>
+  </section>
+
+  <!-- ------------------------------------------------ 2c. this pc -->
+  <section class="block" id="windowBlock">
+    <h2>this PC</h2>
+    <p class="lede">how CategoryHopper starts with Windows and what the window's X does.</p>
+    <div class="row">
+      <button id="startupToggle" class="switch" type="button" role="switch" aria-checked="false">
+        <span class="knob"></span>
+        <span id="startupWord">off</span>
+      </button>
+      <span class="note">launch at windows startup</span>
+    </div>
+    <div class="row">
+      <button id="minimizeToggle" class="switch" type="button" role="switch" aria-checked="false">
+        <span class="knob"></span>
+        <span id="minimizeWord">off</span>
+      </button>
+      <span class="note">minimize on close (hide to the tray; the app keeps running)</span>
+    </div>
+    <p class="fine" id="windowFine">
+      launch at startup writes one per-user entry (HKCU\Software\Microsoft\Windows\CurrentVersion\Run,
+      value CategoryHopper) pointing at this exe — no admin. a portable copy re-points it whenever it
+      starts from its new folder. minimize on close keeps the server and the watcher running in the
+      notification area; use the tray menu (open / watcher / exit) to get back or to quit for real.
+    </p>
+    <div class="row">
+      <button id="quitBtn" type="button">quit CategoryHopper</button>
+      <span class="note" id="quitNote"></span>
+    </div>
   </section>
 
   <!-- ------------------------------------------------ 3. default -->
@@ -208,6 +274,6 @@
   </div>
 </div>
 
-<script src="/app.js?v=2.3.2"></script>
+<script src="/app.js?v=2.4.0"></script>
 </body>
 </html>

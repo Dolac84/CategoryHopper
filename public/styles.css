@@ -255,6 +255,26 @@ input[type="text"] {
 input[type="text"]::placeholder { color: var(--text-secondary); text-transform: lowercase; }
 input[type="text"] { text-transform: none; }
 
+/* 2.4.0: the OBS fields share the text-input look. */
+input[type="password"] {
+  font-family: var(--font);
+  font-weight: 300;
+  font-size: 20px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 0;
+  padding: 12px 16px;
+  min-height: 44px;
+  width: 260px;
+  max-width: 100%;
+}
+input[type="password"]::placeholder { color: var(--text-secondary); }
+.obsFields { margin-top: 8px; }
+.obsFields .field { display: inline-flex; }
+.obsFields #obsHost { width: 190px; }
+.obsFields #obsPort { width: 96px; }
+
 /* ---- the watcher switch ---- */
 
 .switch {
