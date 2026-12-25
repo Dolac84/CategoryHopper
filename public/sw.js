@@ -9,12 +9,12 @@
  *   - the shell is network first with no-store, cache only as the fallback:
  *     after an update the page must get the new version's files at once, not
  *     the previous worker's cached ones. index.html points at versioned asset
- *     URLs (/app.js?v=2.3.2), which the old cache does not hold anyway
+ *     URLs (/app.js?v=2.4.0), which the old cache does not hold anyway
  *   - a navigation takes the network first: if the server is down, the page
  *     must say "server not running", not open a frozen copy of yesterday
  */
 
-const VERSION = 'v2.3.2';
+const VERSION = 'v2.4.0';
 const ASSET_VERSION = VERSION.replace(/^v/, '');
 const SHELL_CACHE = 'categoryhopper-shell-' + VERSION;
 

@@ -44,9 +44,12 @@ const nameMatch = require('./name-match');
 const resolvePlan = require('./resolve-plan');
 const updateCheck = require('./update-check');
 const updater = require('./updater');
+const startupModule = require('./startup');
+const obsClientModule = require('./obs-client');
+const obsFollow = require('./obs-follow');
 
 const APP_NAME = 'CategoryHopper';
-const VERSION = '2.3.2';
+const VERSION = '2.4.0';
 
 // In the packaged app the launcher owns CategoryHopper.exe and unpacks this app
 // into <installDir>\runtime\app. The launcher passes the install folder, so an
@@ -68,6 +71,10 @@ const DATA_DIR = process.env.TCS_DATA_DIR || path.join(ROOT, 'data');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const MAP_FILE = path.join(DATA_DIR, 'category-map.json');
 const LINK_FILE = process.env.CATEGORYHOPPER_LINK_FILE || path.join(DATA_DIR, 'twitch-link.enc');
+// The OBS WebSocket password, encrypted with the same at-rest scheme as the
+// Twitch link (token-store.js: AES-256-GCM keyed to this machine). Never in
+// settings.json, never in a response, never in the console ring.
+const OBS_LINK_FILE = path.join(DATA_DIR, 'obs.enc');
 const LOG_FILE = path.join(DATA_DIR, 'server.log');
 const ART_CACHE = path.join(DATA_DIR, 'art-cache.json');
 
@@ -80,7 +87,7 @@ const ART_CACHE = path.join(DATA_DIR, 'art-cache.json');
 // (no launcher) is never touched.
 const UI_PRESENCE_GRACE_MS = Math.max(1000, Number(process.env.CATEGORYHOPPER_UI_GONE_MS || 15000));
 const UI_PRESENCE_ENFORCED = LAUNCHED_BY_EXE && process.env.CATEGORYHOPPER_NO_PRESENCE_EXIT !== '1';
-const uiPresence = { clients: 0, seen: false, closedAt: 0 };
+const uiPresence = { clients: 0, seen: false, closedAt: 0, trayHeld: false };
 
 // Art: two addresses are arithmetic, and the third (Steam's content-hashed
 // header, the only one newer titles have) is asked of Steam once per game and
@@ -117,9 +124,26 @@ const state = {
   settings: {
     defaultCategory: 'gamesDemos',
     watchOn: false,
+    // 2.4.0: the launcher reads minimizeOnClose from settings.json on every
+    // close; launchAtStartup mirrors the HKCU Run value written by startup.js.
+    minimizeOnClose: false,
+    launchAtStartup: false,
+    // The OBS password is NOT here: it lives encrypted in data\obs.enc.
+    obs: { follow: false, host: '127.0.0.1', port: 4455 },
     update: { checkOnLaunch: true, checkDaily: true },
     updateLastCheckAt: 0,
   },
+  // 2.4.0 additions: launch-at-startup helper, the OBS connection and the
+  // follow-OBS-live-state machine.
+  startup: null,
+  obsStore: null,
+  obsClient: null,
+  obsPassword: null,
+  obsConnection: 'off',
+  obsError: null,
+  obsLive: null,
+  followState: obsFollow.createFollowState(),
+  watchOrigin: null, // 'obs' | 'manual' | null — who last flipped the watcher
   resolvedFallbacks: {},
   // appids whose picture address this server has already worked out (any tier),
   // including the content-hashed ones the page cannot compute for itself.
@@ -182,6 +206,16 @@ async function loadSettings() {
     // but it is honoured only at boot: the app never arms itself silently on a
     // first run, because the default for a fresh install is off.
     if (raw && typeof raw.watchOn === 'boolean') state.settings.watchOn = raw.watchOn;
+    // 2.4.0: the two window/startup switches. Booleans only, as with the
+    // update switches; a fresh install has neither key and both are off.
+    if (raw && typeof raw.minimizeOnClose === 'boolean') state.settings.minimizeOnClose = raw.minimizeOnClose;
+    if (raw && typeof raw.launchAtStartup === 'boolean') state.settings.launchAtStartup = raw.launchAtStartup;
+    // OBS: host/port/follow only. The password lives in obs.enc.
+    const o = raw && typeof raw.obs === 'object' && raw.obs ? raw.obs : {};
+    if (typeof o.follow === 'boolean') state.settings.obs.follow = o.follow;
+    if (typeof o.host === 'string' && o.host.trim() && o.host.length <= 255) state.settings.obs.host = o.host.trim();
+    const op = Number(o.port);
+    if (Number.isInteger(op) && op >= 1 && op <= 65535) state.settings.obs.port = op;
     // The two update-check switches default ON, as in RNGesus. A value that is
     // not a boolean is ignored rather than coerced, so a hand-edited file
     // cannot invent a third state.
@@ -724,6 +758,131 @@ async function setWatching(enabled, opts = {}) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 2.4.0: OBS live state -> the watcher                                */
+/* ------------------------------------------------------------------ */
+
+const OBS_CONNECTION_TEXT = {
+  off: 'OBS: not connected',
+  connecting: 'OBS: connecting…',
+  connected: 'OBS: connected',
+  'auth-failed': 'OBS: password rejected',
+  unreachable: 'OBS: not connected',
+  unsupported: 'OBS: not available on this Node runtime',
+};
+
+function obsStatusText() {
+  const c = state.obsConnection;
+  if (!state.settings.obs.follow) return 'OBS follow is off — the watcher stays under your control.';
+  if (c === 'connected') {
+    if (state.obsLive === true) return 'OBS: live — the watcher follows it.';
+    if (state.obsLive === false) return 'OBS: connected — offline.';
+    return 'OBS: connected — asking whether you are live…';
+  }
+  if (c === 'auth-failed') return 'OBS: password rejected (authentication failed). Check OBS → Tools → WebSocket Server Settings.';
+  if (c === 'unsupported') return 'OBS: not available — this Node runtime has no built-in WebSocket.';
+  if (c === 'connecting') return 'OBS: connecting to ' + state.settings.obs.host + ':' + state.settings.obs.port + '…';
+  return 'OBS: not connected (' + state.settings.obs.host + ':' + state.settings.obs.port + ')';
+}
+
+function obsSnapshot() {
+  return {
+    follow: Boolean(state.settings.obs.follow),
+    host: state.settings.obs.host,
+    port: state.settings.obs.port,
+    hasPassword: Boolean(state.obsPassword),
+    connection: state.obsConnection,
+    error: state.obsError,
+    live: state.obsLive,            // true | false | null (not heard yet)
+    status: obsStatusText(),
+    override: state.followState.override,
+  };
+}
+
+/** What OBS said about being live, fed through the follow rule. */
+async function onObsLive(live) {
+  const was = state.obsLive;
+  state.obsLive = live;
+  if (live !== was) {
+    if (live) console.log('[obs] OBS is live');
+    else if (was === true) console.log('[obs] OBS is no longer live');
+  }
+  const step = obsFollow.status(state.followState, live);
+  state.followState = step.state;
+  if (step.action === 'arm') {
+    const already = Boolean(state.watcher && state.watcher.armed);
+    if (already) {
+      console.log('[obs] stream started — the watcher is already on');
+      state.watchOrigin = state.watchOrigin || 'obs';
+    } else {
+      const r = await setWatching(true);
+      if (r.ok) {
+        state.watchOrigin = 'obs';
+        console.log('[obs] stream started — watcher on');
+      } else {
+        console.log('[obs] stream started — watcher could not start: ' + (r.error || 'unknown reason'));
+      }
+    }
+  } else if (step.action === 'disarm') {
+    const wasOn = Boolean(state.watcher && state.watcher.armed);
+    await setWatching(false);
+    if (wasOn) console.log('[obs] stream ended — watcher off');
+    state.watchOrigin = null;
+  }
+}
+
+function obsOnStatus(st) {
+  const before = state.obsConnection;
+  state.obsConnection = st.connection;
+  state.obsError = st.error || null;
+  if (before === st.connection) return;
+  const addr = state.settings.obs.host + ':' + state.settings.obs.port;
+  if (st.connection === 'connected') console.log('[obs] connected to OBS at ' + addr);
+  else if (st.connection === 'auth-failed') console.warn('[obs] ' + (st.error || 'OBS rejected the password'));
+  else if (st.connection === 'unreachable') console.log('[obs] not connected at ' + addr + ' — will keep trying');
+  else if (st.connection === 'unsupported') console.warn('[obs] not available: ' + (st.error || 'no WebSocket'));
+  else if (st.connection === 'off' && before !== 'off') console.log('[obs] OBS follow is off');
+}
+
+/** (Re)start the OBS connection from the current settings. */
+function applyObsFollow() {
+  if (state.obsClient) {
+    state.obsClient.stop();
+    state.obsClient = null;
+  }
+  state.obsLive = null;
+  state.obsConnection = 'off';
+  state.obsError = null;
+  state.followState = obsFollow.setFollow(state.followState, state.settings.obs.follow).state;
+  if (!state.settings.obs.follow) {
+    console.log('[obs] OBS follow is off — the watcher is manual');
+    return;
+  }
+  console.log('[obs] following OBS live state at ' + state.settings.obs.host + ':' + state.settings.obs.port);
+  state.obsClient = obsClientModule.createObsClient({
+    getConfig: () => ({
+      host: state.settings.obs.host,
+      port: state.settings.obs.port,
+      password: state.obsPassword,
+    }),
+    onStatus: obsOnStatus,
+    onLive: (live) => { onObsLive(live).catch((e) => console.log('[obs] follow step failed: ' + errText(e))); },
+    log: (m) => console.log(m),
+  });
+  state.obsClient.start();
+}
+
+async function loadObsPassword() {
+  if (!state.obsStore) return null;
+  try {
+    const v = await state.obsStore.get('obs.password');
+    state.obsPassword = typeof v === 'string' && v ? v : null;
+  } catch {
+    state.obsPassword = null;
+  }
+  return state.obsPassword;
+}
+
+/* ------------------------------------------------------------------ */
 /* Boot                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -768,6 +927,25 @@ async function startCore() {
   state.linkStore = createTokenStore({ filePath: LINK_FILE, logger });
   state.auth = createTwitchAuth({ store: state.linkStore, redirectUri: REDIRECT_URI });
   state.helix = createTwitchHelix({ auth: state.auth });
+
+  // 2.4.0: launch at windows startup. One HKCU Run value naming the exe; a
+  // remembered "on" is re-synced at boot so a portable folder that was moved
+  // repairs its own entry. A copy running from source has no exe to register
+  // and leaves the registry alone.
+  state.startup = startupModule.createStartup({ exePath: path.join(INSTALL_DIR, 'CategoryHopper.exe') });
+  if (state.settings.launchAtStartup) {
+    if (state.startup.available()) {
+      const r = await state.startup.sync(true);
+      if (!r.ok) console.log('[startup] could not refresh the startup entry: ' + r.error);
+    } else {
+      console.log('[startup] launch at startup is on in settings but this copy runs from source; no Run entry written');
+    }
+  }
+
+  // 2.4.0: the OBS password lives encrypted beside the Twitch link.
+  state.obsStore = createTokenStore({ filePath: OBS_LINK_FILE, logger });
+  await loadObsPassword();
+  if (state.settings.obs.follow) applyObsFollow();
 
   state.started = true;
 
@@ -1119,6 +1297,15 @@ async function handle(req, res) {
         pkce: Boolean(status.pkce),
         watching: Boolean(state.watcher && state.watcher.armed),
         watchOn: Boolean(state.settings.watchOn),
+        // 2.4.0: window/startup switches and the OBS follow state. The OBS
+        // password is never part of this: hasPassword is a boolean and nothing more.
+        window: {
+          minimizeOnClose: Boolean(state.settings.minimizeOnClose),
+          launchAtStartup: Boolean(state.settings.launchAtStartup),
+          startupAvailable: Boolean(state.startup && state.startup.available()),
+        },
+        obs: obsSnapshot(),
+        watchOrigin: state.watchOrigin,
         lastSend: state.lastSend,
         sends: state.sends,
         lastError: state.lastError,
@@ -1165,6 +1352,12 @@ async function handle(req, res) {
         defaults: { ...UPDATE_DEFAULTS },
         updateLastCheckAt: state.settings.updateLastCheckAt || null,
         updateIntervalMs: UPDATE_INTERVAL_MS,
+        window: {
+          minimizeOnClose: Boolean(state.settings.minimizeOnClose),
+          launchAtStartup: Boolean(state.settings.launchAtStartup),
+          startupAvailable: Boolean(state.startup && state.startup.available()),
+        },
+        obs: obsSnapshot(),
       });
     }
     if (p === '/api/settings' && req.method === 'POST') {
@@ -1193,6 +1386,99 @@ async function handle(req, res) {
         update: { ...state.settings.update },
         updateLastCheckAt: state.settings.updateLastCheckAt || null,
       });
+    }
+
+    /* ---- 2.4.0: window switches and launch at startup ---------- */
+    if (p === '/api/window-settings' && req.method === 'POST') {
+      const body = await readBody(req);
+      for (const k of ['minimizeOnClose', 'launchAtStartup']) {
+        if (k in body && typeof body[k] !== 'boolean') {
+          return json(res, 400, { ok: false, error: k + ' must be true or false' });
+        }
+      }
+      if (!('minimizeOnClose' in body) && !('launchAtStartup' in body)) {
+        return json(res, 400, { ok: false, error: 'body must be { minimizeOnClose?, launchAtStartup? }' });
+      }
+      if ('launchAtStartup' in body) {
+        const want = body.launchAtStartup;
+        let r;
+        if (want) {
+          r = await state.startup.enable();
+          if (!r.ok) return json(res, 400, { ok: false, error: r.error });
+        } else {
+          r = await state.startup.disable();
+          if (!r.ok) return json(res, 500, { ok: false, error: r.error || 'could not remove the startup entry' });
+        }
+        state.settings.launchAtStartup = want;
+        console.log('[startup] launch at windows startup ' + (want ? 'on — HKCU Run entry written' : 'off — HKCU Run entry removed'));
+      }
+      if ('minimizeOnClose' in body) {
+        state.settings.minimizeOnClose = body.minimizeOnClose;
+        console.log('[window] minimize on close ' + (body.minimizeOnClose ? 'on — the X hides the window to the tray' : 'off — the X quits'));
+      }
+      const saved = await saveSettings();
+      if (!saved.ok) return json(res, 500, { ok: false, error: saved.error });
+      return json(res, 200, {
+        ok: true,
+        window: {
+          minimizeOnClose: Boolean(state.settings.minimizeOnClose),
+          launchAtStartup: Boolean(state.settings.launchAtStartup),
+          startupAvailable: Boolean(state.startup && state.startup.available()),
+        },
+      });
+    }
+
+    /* ---- 2.4.0: OBS WebSocket settings ------------------------- */
+    if (p === '/api/obs' && req.method === 'POST') {
+      const body = await readBody(req);
+      if ('follow' in body && typeof body.follow !== 'boolean') {
+        return json(res, 400, { ok: false, error: 'follow must be true or false' });
+      }
+      if ('host' in body && (typeof body.host !== 'string' || !body.host.trim() || body.host.length > 255)) {
+        return json(res, 400, { ok: false, error: 'host must be a hostname or address' });
+      }
+      if ('port' in body) {
+        const port = Number(body.port);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          return json(res, 400, { ok: false, error: 'port must be a whole number from 1 to 65535' });
+        }
+      }
+      if ('password' in body && body.password !== null && typeof body.password !== 'string') {
+        return json(res, 400, { ok: false, error: 'password must be a string, or null to clear it' });
+      }
+      if ('password' in body) {
+        const pw = body.password === null ? '' : String(body.password);
+        if (pw) await state.obsStore.set('obs.password', pw);
+        else await state.obsStore.delete('obs.password');
+        state.obsPassword = pw ? pw : null;
+        // Never echo it, never log it: only whether one is now stored.
+        console.log('[obs] password ' + (pw ? 'saved (encrypted)' : 'cleared'));
+      }
+      if ('host' in body) state.settings.obs.host = body.host.trim();
+      if ('port' in body) state.settings.obs.port = Number(body.port);
+      if ('follow' in body) state.settings.obs.follow = body.follow;
+      const saved = await saveSettings();
+      if (!saved.ok) return json(res, 500, { ok: false, error: saved.error });
+      // Any change reconnects with the new values; turning follow off stops it.
+      applyObsFollow();
+      return json(res, 200, { ok: true, obs: obsSnapshot() });
+    }
+
+    /* ---- 2.4.0: the launcher says whether the window is in the tray --- */
+    if (p === '/api/tray' && req.method === 'POST') {
+      const body = await readBody(req);
+      const hidden = Boolean(body.hidden);
+      uiPresence.trayHeld = hidden;
+      if (!hidden && uiPresence.clients === 0) uiPresence.closedAt = Date.now();
+      console.log('[window] ' + (hidden ? 'hidden to the tray — the server stays up' : 'shown from the tray'));
+      return json(res, 200, { ok: true, trayHeld: uiPresence.trayHeld });
+    }
+
+    /* ---- 2.4.0: quit for real (the maintenance button) --------- */
+    if (p === '/api/quit' && req.method === 'POST') {
+      json(res, 200, { ok: true });
+      setTimeout(() => { shutdown('quit from the app'); }, 150);
+      return;
     }
 
     /* ---- update checks ----------------------------------------- */
@@ -1290,6 +1576,17 @@ async function handle(req, res) {
       const body = await readBody(req);
       const enabled = body.enabled === undefined ? true : Boolean(body.enabled);
       const result = await setWatching(enabled, { refresh: enabled });
+      if (result.ok) {
+        // 2.4.0: while OBS is live and follow is on, a manual flip is recorded
+        // so OBS saying "still live" does not undo it; the next live edge
+        // starts a fresh session and follow takes over again.
+        const before = state.followState.override;
+        state.followState = obsFollow.manual(state.followState, enabled);
+        if (state.followState.override && state.followState.override !== before) {
+          console.log('[obs] watcher turned ' + (enabled ? 'on' : 'off') + ' by hand while live — it stays that way until the next live start');
+        }
+        state.watchOrigin = 'manual';
+      }
       return json(res, result.error ? 400 : 200, result);
     }
 
@@ -1486,6 +1783,10 @@ const httpServers = [];
 function shutdown(reason) {
   console.log('[exit] ' + (reason || 'shutting down') + '; tokens discarded');
   if (updateTimer) { clearInterval(updateTimer); updateTimer = null; }
+  if (state.obsClient) {
+    try { state.obsClient.stop(); } catch { /* already stopped */ }
+    state.obsClient = null;
+  }
   if (state.watcher) {
     try { state.watcher.stop(); } catch { /* already stopped */ }
     state.watcher = null;
@@ -1545,7 +1846,9 @@ function listenOn(server, host) {
   // been talking to it goes away.
   if (UI_PRESENCE_ENFORCED) {
     const presenceTimer = setInterval(() => {
-      if (uiPresence.seen && uiPresence.clients === 0 && uiPresence.closedAt > 0
+      // trayHeld: the launcher hid the window to the notification area, so a
+      // closed presence stream is not "the app closed" and the server stays up.
+      if (!uiPresence.trayHeld && uiPresence.seen && uiPresence.clients === 0 && uiPresence.closedAt > 0
           && Date.now() - uiPresence.closedAt >= UI_PRESENCE_GRACE_MS) {
         shutdown('app window closed');
       }

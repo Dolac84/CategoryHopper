@@ -1,4 +1,4 @@
-# CategoryHopper 2.3.2 - native launcher, WebView2 window, bundled Node runtime
+# CategoryHopper 2.4.0 - native launcher, WebView2 window, bundled Node runtime
 
 `CategoryHopper.exe` is the app's entry point. It replaces `node server.js`
 without replacing any of the app: the Node code is carried inside the exe and
@@ -8,15 +8,19 @@ started by it.
 
 | Part | What it is | Size |
 |---|---|---|
-| Rust launcher | unpack, supervise, WebView2 window, icon resource | ~880,000 bytes |
+| Rust launcher | unpack, supervise, WebView2 window, tray icon, icon resource | 948,486 bytes |
 | `node.xz` | the Node runtime, compressed (24.9% of 89,953,280) | 22,356,936 bytes |
-| `payload.bin` | the app: 14 modules, page/PWA shell, 6 icons | ~488,000 bytes |
-| **total** | | **23,725,056 bytes (22.6 MiB)** |
+| `payload.bin` | the app: 17 modules, page/PWA shell, 7 icons | 698,162 bytes |
+| **total** | | **24,003,584 bytes (22.9 MiB)** |
 
-The other 22.6 MB is the Node runtime, and 86% of that is the V8 engine itself -
+The other 22.9 MB is the Node runtime, and 86% of that is the V8 engine itself -
 a floor no Rust rewrite of the app logic would move, since the app logic is
-only about half a megabyte of the total. The launcher grew from 280 KB to
-~880 KB when it gained WebView2 (`wry` + `tao`) and the window icon resource.
+only about three quarters of a megabyte of the total. The launcher grew from
+280 KB to ~880 KB when it gained WebView2 (`wry` + `tao`) and the window icon
+resource, and from ~880 KB to ~948 KB in 2.4.0 for the notification-area tray
+icon and the hidden-window calls (all Win32 through `windows-sys`, which was
+already in the tree). The 2.4.0 exe is 278,528 bytes larger than 2.3.2's
+23,725,056: ~68 KB of launcher code, ~210 KB of extra app modules and page.
 
 ## First run vs later runs
 
@@ -40,6 +44,13 @@ WebView2 window titled CategoryHopper (no address bar or tabs); supervising
 the child; and a kill-on-close job object so the server cannot outlive the
 launcher. If WebView2 cannot be created, it logs why and falls back to Edge
 `--app=`. The .ico is embedded as the exe resource and loaded for the window.
+2.4.0: the notification-area tray icon (`src/tray.rs`, its own thread and
+message loop, `Shell_NotifyIconW` + a popup menu, talking to the server over
+loopback HTTP for the watcher toggle and the tray-hidden flag); and
+"minimize on close" — every `CloseRequested` re-reads `minimizeOnClose` from
+`data\settings.json`: on hides the window (`ShowWindow SW_HIDE`) and posts
+`/api/tray {"hidden":true}` so the presence watchdog leaves the server up;
+off ends the job exactly as 2.1.1 did. The tray menu's Exit ends the job too.
 
 **Node** - the entire application: HTTP routes, Twitch PKCE, Helix calls, the
 Steam index, the watcher, the encrypted token file, the console ring, and the
@@ -85,10 +96,14 @@ panic = "abort"    strip = true
 
 Dependencies: `lzma-rs 0.3`, `wry 0.58` (WebView2 on Windows, feature
 `os-webview`) and `tao 0.38` for the window/event loop. `winres 0.1` is a
-build-dependency for the exe icon and version resource. The four direct Win32
-calls the launcher still makes itself (`CreateJobObjectW`,
-`SetInformationJobObject`, `AssignProcessToJobObject`, `MessageBoxW`) are
-declared by hand in `main.rs`.
+build-dependency for the exe icon and version resource. 2.4.0 adds
+`windows-sys 0.61` (Windows target only) with the Foundation / Gdi / Shell /
+WindowsAndMessaging / LibraryLoader / Threading features for the tray icon and
+`ShowWindow`; `windows-sys 0.61.2` was already in the lock through `tao`/`wry`,
+so no new crate is compiled. The job-object and message-box calls the launcher
+still makes itself (`CreateJobObjectW`, `SetInformationJobObject`,
+`AssignProcessToJobObject`, `TerminateJobObject`, `OpenProcess`, `CloseHandle`,
+`MessageBoxW`) stay declared by hand in `main.rs`.
 
 ## Runtime layout
 
@@ -143,6 +158,31 @@ The 2.1.0 additions:
   Edge page harness for the Maintenance button and update notice
 - `powershell -File tools/proof-upgrade-keep-data.ps1` - real Inno stand-in
   upgrade over the same folder, and a different-folder install left alone
+
+The 2.4.0 additions:
+
+- `cargo test` in `hopper-rs` - `minimize_on_close_reads_the_setting_robustly`
+  (the launcher's settings.json read) and the tray menu labels
+- `node tools/check-startup.cjs` - startup.js against a fake reg.exe (exact
+  command line, idempotent enable, disable, read parser, refusal with no exe,
+  non-Windows), the server's window settings and settings.json, launch at
+  startup refused from source, tray-hold presence guard, /api/quit
+- `node tools/check-obs-follow.mjs` - the follow rule, the obs-websocket
+  SHA-256 authentication steps, and the real server against a mock
+  obs-websocket 5.x server (Hello/Identify/Identified, StreamStateChanged,
+  GetStreamStatus): live -> watcher on, end -> off, manual override while live,
+  disconnect/reconnect, follow off, auth-failed; password never in
+  settings.json / obs.enc plaintext / API / console / server.log
+- `node tools/check-ui.mjs` - the 2.4.0 controls in headless Edge, minimize on
+  close saved through the API, startup refusal from source, OBS not-connected
+  status; `--shots` adds `11-obs-live-state-settings.png` and
+  `12-launch-at-startup-minimize-on-close.png`
+- `powershell -File tools/proof-tray.ps1` - the built exe on a private desktop
+  with `minimizeOnClose:true`: X hides the window, launcher/node/port stay 5+ s,
+  relaunching the exe brings a window back, /api/quit ends it; with the setting
+  off the X ends launcher, node and port (2.1.1 rule). A private desktop has no
+  Explorer taskbar, so Shell_NotifyIconW refuses there (logged with its Win32
+  error); the tray icon itself is not verifiable headless.
 
 The 2.3.2 additions:
 

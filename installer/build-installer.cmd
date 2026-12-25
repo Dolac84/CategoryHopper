@@ -1,6 +1,6 @@
 @echo off
-REM Build the CategoryHopper 2.3.2 installer.
+REM Build the CategoryHopper 2.4.0 installer.
 setlocal
 cd /d "%~dp0"
-"%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=2.3.2 CategoryHopper.iss
+"%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=2.4.0 CategoryHopper.iss
 echo ISCC EXIT=%errorlevel%

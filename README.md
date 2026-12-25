@@ -3,8 +3,49 @@
 Sets your Twitch category to whatever Steam game you are playing. That is the
 whole app: no roulette, no library browser, no stats.
 
-Version 2.3.2. One exe carries the app and its Node runtime, and owns a real
+Version 2.4.0. One exe carries the app and its Node runtime, and owns a real
 window with no browser toolbar.
+
+New in 2.4.0:
+
+- **launch at windows startup** (a switch under **this PC**). On writes one
+  per-user value, `CategoryHopper` under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at the quoted
+  `CategoryHopper.exe` — no admin, no shortcut, idempotent. Off deletes it.
+  A portable copy re-points the value every time it starts from its new folder
+  and refuses to register a path with no exe behind it. Saved in
+  `data\settings.json` as `launchAtStartup`.
+- **minimize on close** (same block). On: the window's X hides the window and
+  leaves the app, its Node server and the watcher running; the tray icon is
+  the way back. Off: closing behaves exactly as in 2.1.1 (launcher, server and
+  port all end). Saved as `minimizeOnClose`; the launcher re-reads
+  `settings.json` on every close, so the toggle applies without a restart.
+  **quit CategoryHopper** in the same block is a real exit (and the tray menu
+  has **Exit**).
+- **a notification-area tray icon** while the app runs: the app icon, tooltip
+  CategoryHopper, left click opens the window, right click gives **Open
+  CategoryHopper / Start watcher (off) or Stop watcher (running) / Exit
+  CategoryHopper**. The watcher entry reads the live state each time the menu
+  opens. Written directly against Win32 (`Shell_NotifyIconW` + a popup menu)
+  through `windows-sys`, which was already in the tree — no new crate and no
+  new npm package.
+- **OBS live state drives the watcher** (new **obs live state** block). With
+  **follow OBS live state** on, CategoryHopper connects to OBS Studio's
+  obs-websocket 5.x server (default `127.0.0.1:4455`, password from OBS →
+  Tools → WebSocket Server Settings): OBS going live turns the watcher on,
+  the stream ending turns it off. While live, the watcher switch is still
+  yours: turning it off by hand keeps it off until the *next* live start
+  (OBS saying "still live" never re-arms it); turning it on by hand stays on
+  until the stream ends. The password is stored encrypted in `data\obs.enc`
+  with the same machine-keyed AES-256-GCM scheme as the Twitch link — never
+  in `settings.json`, never in `/api/state`, never in the console. With
+  follow off, or OBS not reachable, or a rejected password, the status line
+  says which ("OBS: not connected", "OBS: password rejected") and the manual
+  toggle keeps working. No new npm dependency: the client is built on Node's
+  own global `WebSocket` and `crypto`.
+- the presence watchdog that stops a launcher-owned server 15 s after the
+  page's stream closes no longer stops an app hidden in the tray
+  (`POST /api/tray` tells the server the window is hidden).
 
 New in 2.3.2:
 
@@ -427,9 +468,13 @@ before the app can open.
   your channel; a category set while offline is simply there when you go live.
 - It only detects **Steam** games. A game launched from Epic, GOG or a bare
   `.exe` is invisible to the watcher — use the typed-name box for those.
-- It does not run in the background or at startup by itself. It stays quiet
-  until you start it; once started, the installed app window can be closed and
-  reopened without stopping the server.
+- It does not start with Windows unless you turn on **launch at windows
+  startup** (a fresh install is off). Once started, **minimize on close** can
+  leave it running in the notification area; otherwise closing the window
+  stops it, as before.
+- It does not tell Twitch you are live; OBS's own live state only steers the
+  watcher (with **follow OBS live state** on, and only when OBS's WebSocket
+  server is enabled).
 - It does not use **IGDB**. IGDB needs your own Twitch application and a client
   secret, which would mean a developer console, and that is the thing this app
   exists to avoid. What that costs: a game whose Steam title differs from
@@ -475,7 +520,13 @@ node tools/verify.mjs           # matching, the negative cache, the link store, 
 node tools/check-watcher.cjs    # the real Steam index + watcher decisions
 node tools/check-end-to-end.cjs # the full set, against a stubbed Twitch
 node tools/check-suggest.cjs    # the suggestion path + negative cache, stubbed Twitch
+node tools/check-startup.cjs    # launch-at-startup (fake reg.exe), window settings, tray-hold presence, quit
+node tools/check-obs-follow.mjs # OBS live state -> watcher, against a mock obs-websocket 5.x server
+node tools/check-ui.mjs         # the page in headless Edge: themes, mark, scrollbar, rainbow, 2.4.0 controls
 ```
+
+`verify.mjs` and `check-suggest.cjs` take the port from `CATEGORYHOPPER_PORT`
+(use a 479x test port — never 4780).
 
 `tools/proof.cmd` starts the app, screenshots the page headless in Edge, and stops
 it again.

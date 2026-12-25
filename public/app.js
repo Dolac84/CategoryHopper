@@ -8,7 +8,7 @@
 const $ = (id) => document.getElementById(id);
 
 // Which build this script is: index.html stamps the version into its own
-// script URL (?v=2.3.2), so a page that somehow got an older or newer app.js
+// script URL (?v=2.4.0), so a page that somehow got an older or newer app.js
 // can compare itself with the server and reload once.
 const PAGE_BUILD = (() => {
   const src = (document.currentScript && document.currentScript.src) || '';
@@ -236,16 +236,64 @@ function paint() {
   $('watchWord').textContent = armed ? 'on' : 'off';
 
   const w = $('watchState');
+  const obsNow = state.obs || {};
+  const obsSuffix = obsNow.follow && obsNow.live === true ? ' (OBS live)' : '';
   if (armed) {
     const last = state.lastSend;
-    w.textContent = 'on — watching steam. ' + lastClause(last, state.sends);
+    w.textContent = 'on — watching steam' + obsSuffix + '. ' + lastClause(last, state.sends);
     w.className = 'note';
   } else if (state.linked) {
-    w.textContent = 'off — nothing happens automatically.';
+    w.textContent = (obsNow.follow && obsNow.live === true && obsNow.override === 'off')
+      ? 'off — you turned it off while live; it comes back on at your next live start.'
+      : 'off — nothing happens automatically.';
     w.className = 'note';
   } else {
     w.textContent = 'off — authorize first, then this can turn on.';
     w.className = 'note warn';
+  }
+
+  // ---- 2.4.0: OBS follow controls and status
+  const obsBtn = $('obsFollowToggle');
+  if (obsBtn) {
+    obsBtn.setAttribute('aria-checked', obsNow.follow ? 'true' : 'false');
+    $('obsFollowWord').textContent = obsNow.follow ? 'on' : 'off';
+  }
+  const obsSt = $('obsStatus');
+  if (obsSt) {
+    obsSt.textContent = obsNow.status || (obsNow.follow ? 'OBS: not connected' : 'OBS follow is off — the watcher stays under your control.');
+    obsSt.className = 'note' + (obsNow.follow && (obsNow.connection === 'auth-failed' || obsNow.connection === 'unsupported') ? ' warn' : '');
+  }
+  const obsHostEl = $('obsHost');
+  if (obsHostEl && document.activeElement !== obsHostEl) obsHostEl.value = obsNow.host || '127.0.0.1';
+  const obsPortEl = $('obsPort');
+  if (obsPortEl && document.activeElement !== obsPortEl) obsPortEl.value = String(obsNow.port || 4455);
+  const obsPwEl = $('obsPassword');
+  if (obsPwEl) obsPwEl.placeholder = obsNow.hasPassword ? 'saved — leave blank to keep' : 'password (if OBS has one)';
+  const watchObsEl = $('watchObs');
+  if (watchObsEl) {
+    watchObsEl.textContent = obsNow.follow
+      ? 'OBS: ' + (obsNow.live === true ? 'live' : obsNow.live === false ? 'offline' : 'waiting for OBS') + ' — ' + (obsNow.status || '')
+      : '';
+  }
+
+  // ---- 2.4.0: launch at startup and minimize on close
+  const win = state.window || {};
+  const startupBtn = $('startupToggle');
+  if (startupBtn) {
+    startupBtn.setAttribute('aria-checked', win.launchAtStartup ? 'true' : 'false');
+    $('startupWord').textContent = win.launchAtStartup ? 'on' : 'off';
+    startupBtn.title = win.startupAvailable ? '' : 'needs the packaged CategoryHopper.exe';
+  }
+  const minBtn = $('minimizeToggle');
+  if (minBtn) {
+    minBtn.setAttribute('aria-checked', win.minimizeOnClose ? 'true' : 'false');
+    $('minimizeWord').textContent = win.minimizeOnClose ? 'on' : 'off';
+  }
+  const winFine = $('windowFine');
+  if (winFine && state.window && win.startupAvailable === false) {
+    winFine.textContent = 'this copy is running from source, so launch at startup has no exe to register — '
+      + 'use the installed or portable CategoryHopper.exe for that toggle. minimize on close is read by the launcher '
+      + 'from data\\settings.json; it takes effect on the next close of the native window.';
   }
 
   // ---- default category
@@ -526,6 +574,89 @@ $('watchToggle').addEventListener('click', async () => {
     await refresh();
   } finally {
     sw.disabled = false;
+  }
+});
+
+// 2.4.0 — launch at windows startup / minimize on close
+async function saveWindowPref(patch, noteEl) {
+  if (noteEl) { noteEl.textContent = 'saving…'; noteEl.className = 'note'; }
+  try {
+    const { body } = await api('/api/window-settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (!body || body.ok !== true) {
+      if (noteEl) { noteEl.textContent = (body && body.error) || 'could not save that setting.'; noteEl.className = 'note warn'; }
+      await refresh();
+      return;
+    }
+    if (noteEl) { noteEl.textContent = ''; noteEl.className = 'note'; }
+    await refresh();
+  } catch {
+    if (noteEl) { noteEl.textContent = 'the server did not answer.'; noteEl.className = 'note warn'; }
+  }
+}
+$('startupToggle')?.addEventListener('click', async () => {
+  const want = !(state && state.window && state.window.launchAtStartup);
+  await saveWindowPref({ launchAtStartup: want }, $('windowFine'));
+});
+$('minimizeToggle')?.addEventListener('click', async () => {
+  const want = !(state && state.window && state.window.minimizeOnClose);
+  await saveWindowPref({ minimizeOnClose: want }, null);
+});
+
+// 2.4.0 — OBS live state
+$('obsFollowToggle')?.addEventListener('click', async () => {
+  const want = !(state && state.obs && state.obs.follow);
+  const { body } = await api('/api/obs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ follow: want }),
+  });
+  if (body && body.ok === false && $('obsNote')) {
+    $('obsNote').textContent = body.error || 'could not save';
+    $('obsNote').className = 'note warn';
+  }
+  await refresh();
+});
+$('obsSave')?.addEventListener('click', async () => {
+  const host = $('obsHost').value.trim();
+  const port = Number($('obsPort').value.trim());
+  const pw = $('obsPassword').value;
+  if (!host) { $('obsNote').textContent = 'give the OBS host (usually 127.0.0.1).'; $('obsNote').className = 'note warn'; return; }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) { $('obsNote').textContent = 'the OBS port must be a whole number 1–65535 (4455 unless you changed it).'; $('obsNote').className = 'note warn'; return; }
+  const patch = { host, port };
+  if (pw) patch.password = pw;
+  $('obsNote').textContent = 'saving and reconnecting…';
+  $('obsNote').className = 'note';
+  const { status, body } = await api('/api/obs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (status !== 200 || !body || body.ok !== true) {
+    $('obsNote').textContent = (body && body.error) || 'could not save the OBS settings.';
+    $('obsNote').className = 'note warn';
+    return;
+  }
+  $('obsPassword').value = '';
+  $('obsNote').textContent = 'saved.' + (pw ? ' password stored encrypted.' : '');
+  $('obsNote').className = 'note';
+  await refresh();
+});
+$('obsPassword')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('obsSave').click(); });
+
+// 2.4.0 — quit for real (the server stops; the launcher exits with it)
+$('quitBtn')?.addEventListener('click', async () => {
+  $('quitNote').textContent = 'quitting…';
+  $('quitNote').className = 'note';
+  try {
+    await api('/api/quit', { method: 'POST' });
+    $('quitNote').textContent = 'quit sent. this window will close with the server.';
+  } catch {
+    $('quitNote').textContent = 'the server did not answer.';
+    $('quitNote').className = 'note warn';
   }
 });
 
